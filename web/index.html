@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" href="data:,">
+    <title>Coffee</title>
+    <style>
+        html, body, #coffee { width: 100%; height: 100%; margin: 0; background: white; }
+        body { overflow: hidden; overscroll-behavior: none; }
+        #coffee { display: block; touch-action: none; user-select: none; }
+        pre { padding: 1em; white-space: pre-wrap; overflow-wrap: anywhere; }
+    </style>
+</head>
+<body>
+    <canvas id="coffee" tabindex="0"></canvas>
+    <script type="module">
+        const canvas = document.getElementById('coffee');
+        try {
+            const { mount } = await import('./coffee.js');
+            globalThis.coffee = await mount(canvas, './app.wasm');
+        } catch (error) {
+            console.error(error);
+            const message = document.createElement('pre');
+            message.setAttribute('role', 'alert');
+            message.textContent = `Coffee could not start: ${error.message}\n\n` +
+                'Run scripts/web.sh serve from the repository root and open the HTTP URL it prints.';
+            canvas.replaceWith(message);
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+[package]
+name = "instant-coffee-settings"
+description = "A modular settings window for Coffee apps that looks and behaves like macOS System Settings"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository = "https://github.com/Cafekery/Coffee"
+homepage = "https://instant.coffee"
+
+[lib]
+name = "coffee_settings"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+coffee = { package = "instant-coffee", version = "0.1.0", path = "../coffee" }
+
+[package.metadata.docs.rs]
+default-target = "aarch64-apple-darwin"
+targets = []

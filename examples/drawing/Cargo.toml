@@ -1,0 +1,8 @@
+[package]
+name = "drawing"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+coffee = { package = "instant-coffee", path = "../../crates/coffee" }

@@ -1,0 +1,13 @@
+[package]
+name = "mobile"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+coffee = { package = "instant-coffee", path = "../../crates/coffee" }
+
+[package.metadata.coffee]
+name = "Barista"
+bundle-id = "com.example.barista"
+min-ios = "17.0"

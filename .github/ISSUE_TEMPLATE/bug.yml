@@ -1,0 +1,146 @@
+name: Bug
+description: Something in Coffee is broken, slow or draws wrong.
+title: "Bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: One bug per issue. The smaller the program that shows it, the sooner it gets fixed.
+  - type: input
+    id: what
+    attributes:
+      label: What goes wrong
+      description: One sentence.
+      placeholder: A text field loses its selection when the window is resized.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where
+      options:
+        - Layout
+        - Text and fonts
+        - Drawing, images and effects
+        - Animation
+        - Scrolling and lists
+        - Mouse, trackpad and touch
+        - Keyboard and focus
+        - Text fields
+        - Windows, sheets and popovers
+        - Menus, toolbars and native controls
+        - Accessibility
+        - State, tasks and networking
+        - "The coffee command: new, dev and hot reload"
+        - "The coffee command: build, sign and release"
+        - In-app updates
+        - Settings window
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      multiple: true
+      options:
+        - macOS
+        - iOS on a device
+        - iOS simulator
+        - Web
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - Crash or panic
+        - Hang
+        - Wrong behavior
+        - Draws wrong
+        - Slow or uses too much memory
+        - Doesn't compile
+        - Docs are wrong
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Smallest program that shows it
+      description: A whole src/main.rs we can run. Start from `coffee new` and add only what's needed.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      placeholder: |
+        1. Run it
+        2. Click in the field and select a word
+        3. Drag the window's corner
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should happen
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happens
+      description: Drag a screenshot or recording in here if you can see the bug. `coffee shot bug.png` saves the window.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The panic, the compiler error, or `coffee tree` for a layout bug. Remove anything private.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Coffee version
+      description: From Cargo.lock, under instant-coffee.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and device
+      placeholder: macOS 27.2, MacBook Air M4, 120 Hz external display
+    validations:
+      required: true
+  - type: input
+    id: rust
+    attributes:
+      label: Rust version
+      description: "`rustc -V`"
+  - type: dropdown
+    id: regression
+    attributes:
+      label: Did it work in an earlier version?
+      options:
+        - I don't know
+        - "No"
+        - "Yes, and I name the version below"
+    validations:
+      required: true
+  - type: input
+    id: last_good
+    attributes:
+      label: Last version that worked
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: I looked for an open issue about this
+          required: true
+        - label: It happens on the newest Coffee release
+          required: true

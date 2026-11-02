@@ -1,0 +1,19 @@
+[package]
+name = "instant-coffee-update"
+description = "Signed checks, downloads and installs for a Coffee app"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository = "https://github.com/Cafekery/Coffee"
+homepage = "https://instant.coffee"
+
+[lib]
+name = "coffee_update"
+test = false
+
+[dependencies]
+coffee = { package = "instant-coffee", version = "0.1.0", path = "../coffee" }
+
+[package.metadata.docs.rs]
+default-target = "aarch64-apple-darwin"
+targets = []

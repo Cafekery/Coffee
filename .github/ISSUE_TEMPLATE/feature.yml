@@ -1,0 +1,48 @@
+name: Feature
+description: Something Coffee can't do yet.
+title: "Feature: "
+labels: [feature]
+body:
+  - type: input
+    id: what
+    attributes:
+      label: What you want
+      description: One sentence.
+      placeholder: Drag a row out of a list and drop it in another window.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What you're building
+      description: The app, and where this gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: The workaround, or why there isn't one.
+  - type: textarea
+    id: api
+    attributes:
+      label: How it could look in code
+      render: rust
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      multiple: true
+      options:
+        - macOS
+        - iOS
+        - Web
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: I looked for an open issue about this
+          required: true

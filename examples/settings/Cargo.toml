@@ -1,0 +1,9 @@
+[package]
+name = "settings"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+coffee = { package = "instant-coffee", path = "../../crates/coffee" }
+coffee-settings = { package = "instant-coffee-settings", path = "../../crates/coffee-settings" }

@@ -1,0 +1,15 @@
+[package]
+name = "showcase"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "spectrum"
+path = "src/main.rs"
+
+[dependencies]
+coffee = { package = "instant-coffee", path = "../../crates/coffee" }
