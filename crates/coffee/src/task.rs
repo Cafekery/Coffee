@@ -230,6 +230,11 @@ pub(crate) fn driven(on: bool) {
     }
 }
 
+/// Whether a driver is driving: a spinner Coffee draws itself doesn't ask for another frame then.
+pub(crate) fn is_driven() -> bool {
+    DRIVEN_DEPTH.with(|d| d.get() > 0)
+}
+
 /// The queue's half of `driven`: starts collecting at the first driver, and when the outermost one
 /// stops hands back whatever it still holds instead of dropping it.
 fn set_driver(depth: usize, q: &mut Option<Vec<Deferred>>) -> Option<Vec<Deferred>> {

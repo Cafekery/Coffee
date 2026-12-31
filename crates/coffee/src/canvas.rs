@@ -8,7 +8,7 @@ use crate::image::{self, ImageCache, Lookup, Pixels, Source};
 use crate::path::{self, Flat, Path, Stroke, StrokeScratch};
 use crate::raster::Rule;
 use crate::scene::{self, ClipId, Scene};
-use crate::style::{Color, Curve};
+use crate::style::{Color, Curve, Font};
 
 /// How far, in device pixels, a flattened curve or round join may stray from the true shape.
 const TOLERANCE: f32 = 0.03;
@@ -243,9 +243,17 @@ impl Canvas<'_> {
         self.scene.image(scene::Image { id, bounds: dst, radii: [0.0; 4], curve: Curve::default(), uv, opacity, grayscale: false, tint, crop: true, p3: pixels.is_p3(), clip: self.clip });
     }
 
-    /// Text at `origin` (the top-left of its line), in the system font unless `font` says otherwise.
+    /// Text at `origin` (the top-left of its line), in the system font; `text_with` takes another.
     pub fn text(&mut self, s: &str, origin: Point, size: f32, color: Color) {
-        let style = crate::style::Style { font_size: size, ..Default::default() };
+        self.text_with(s, origin, size, 400, Font::SYSTEM, color);
+    }
+
+    /// `text` in a font and weight of its own; `text_width` measures it.
+    pub fn text_with(&mut self, s: &str, origin: Point, size: f32, weight: u16, font: Font, color: Color) {
+        if !font.is_permanent() && !crate::text::font_ready(font) {
+            return;
+        }
+        let style = crate::style::Style { font, font_size: size, weight: weight as f32, ..Default::default() };
         let laid = crate::text::layout(s, &style, None, self.scale);
         for g in &laid.glyphs {
             let p = crate::text::snap_origin(Point { x: origin.x + g.x, y: origin.y + g.y }, size, self.scale);

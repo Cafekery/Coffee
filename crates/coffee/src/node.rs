@@ -55,16 +55,82 @@ pub(crate) enum ImageSrc {
 /// How a virtual collection places its items.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Collection {
-    /// One column of fixed-height rows.
-    List { item_height: f32 },
+    /// One column of rows: `item_height` tall each, or `heights` (index into `Tree::aspects`) giving each row its own height.
+    List { item_height: f32, heights: u32 },
     /// Columns at least `column_width` wide; items are `item_height` tall, or sized by `aspect` (masonry).
     Masonry { column_width: f32, item_height: f32, aspect: u32 },
+}
+
+/// One piece of a `rich(..)` paragraph's layout: its byte end in the joined text and the style
+/// overrides that affect layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SpanStyle {
+    /// Byte end in the joined paragraph text.
+    pub end: u32,
+    pub font: Option<Font>,
+    pub size: Option<f32>,
+    pub weight: Option<f32>,
+    pub italic: bool,
+    pub color: Option<Color>,
+    pub bg: Option<Color>,
+    pub radius: f32,
+    pub underline: bool,
+    pub strike: bool,
+    pub cursor: Option<Cursor>,
+}
+
+/// One `rich(..)` node's joined text and its span range in `Tree::spans`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rich {
+    pub text: Str,
+    pub first: u32,
+    pub len: u32,
+}
+
+/// A piece of `rich(..)` text. Anything it doesn't set comes from the node: `span("hi").bold()`.
+#[derive(Clone, Copy, Debug)]
+#[must_use]
+pub struct Span {
+    serial: u32,
+    text: Str,
+    data: SpanStyle,
+}
+
+impl Span {
+    /// Text color of this piece.
+    pub fn color(mut self, c: Color) -> Span { self.data.color = Some(c); self }
+    /// Font size of this piece, in points.
+    pub fn size(mut self, pt: impl Points) -> Span { self.data.size = Some(pt.points()); self }
+    /// Font of this piece.
+    pub fn font(mut self, f: Font) -> Span { self.data.font = Some(f); self }
+    /// The system monospaced font for this piece.
+    pub fn mono(mut self) -> Span { self.data.font = Some(Font::MONO); self }
+    /// Font weight of this piece, 100..900.
+    pub fn weight(mut self, w: impl Points) -> Span { self.data.weight = Some(w.points()); self }
+    /// Bold (700) for this piece.
+    pub fn bold(self) -> Span { self.weight(700) }
+    /// Medium (500) for this piece.
+    pub fn medium(self) -> Span { self.weight(500) }
+    /// Italic for this piece.
+    pub fn italic(mut self) -> Span { self.data.italic = true; self }
+    /// A background box behind this piece on each line it is on.
+    pub fn bg(mut self, c: Color) -> Span { self.data.bg = Some(c); self }
+    /// Corner radius of that box, in points.
+    pub fn rounded(mut self, r: impl Points) -> Span { self.data.radius = r.points(); self }
+    /// Underline this piece.
+    pub fn underline(mut self) -> Span { self.data.underline = true; self }
+    /// Strike through this piece.
+    pub fn strikethrough(mut self) -> Span { self.data.strike = true; self }
+    /// The pointer shown over this piece, e.g. `Cursor::Pointer` for a link.
+    pub fn cursor(mut self, c: Cursor) -> Span { self.data.cursor = Some(c); self }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Kind {
     Box,
     Text(Str),
+    /// A paragraph of mixed-style pieces; index into `Tree::rich`.
+    Rich(u32),
     Image(ImageSrc),
     /// `line_style` is `line_style_id`'s number.
     Input { value: Str, placeholder: Str, multiline: bool, line_style: u16, edit: Option<EditFn> },
@@ -1226,6 +1292,10 @@ pub(crate) struct Tree {
     pub pixels: Vec<crate::image::Pixels>,
     /// The gradients nodes' `Style::gradient` name, one more than their index.
     pub gradients: Vec<crate::gradient::Gradient>,
+    /// Rich-text paragraphs, by the index in `Kind::Rich`.
+    pub rich: Vec<Rich>,
+    /// Every rich paragraph's spans, in order.
+    pub spans: Vec<SpanStyle>,
     /// Native views shown by this tree's nodes, kept alive while the tree is, since a hosted view can
     /// be released while the tree that names it waits for its next render.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1698,6 +1768,8 @@ impl Tree {
         self.overlay_styles.clear();
         self.pixels.clear();
         self.gradients.clear();
+        self.rich.clear();
+        self.spans.clear();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.natives.clear();
@@ -1769,6 +1841,20 @@ impl Tree {
                     fixed_text |= styled.fixed;
                     1
                 }
+                Kind::Rich(i) => {
+                    let r = self.rich[i as usize];
+                    ranges.word(BuildStamp::str(r.text));
+                    extra.word(r.len as u64);
+                    for k in 0..r.len {
+                        let sp = &self.spans[r.first as usize + k as usize];
+                        extra.word(sp.end as u64);
+                        extra.word(sp.font.map_or(0, |f| f.0 as u64 + 1));
+                        extra.word(sp.size.map_or(0, |v| v.to_bits() as u64 + 1));
+                        extra.word(sp.weight.map_or(0, |v| v.to_bits() as u64 + 1));
+                        extra.word(sp.italic as u64);
+                    }
+                    24
+                }
                 Kind::Image(ImageSrc::Symbol(s)) => { ranges.word(BuildStamp::str(s)); 2 }
                 Kind::Input { value, placeholder, multiline, line_style, .. } => {
                     ranges.word(BuildStamp::str(value));
@@ -1794,7 +1880,12 @@ impl Tree {
                     extra.word((count as u64) << 32 | item as u64);
                     extra.word(n.extra(self).key);
                     match layout {
-                        Collection::List { item_height } => { extra.word(item_height.to_bits() as u64); 10 }
+                        Collection::List { item_height, heights } => {
+                            extra.word(item_height.to_bits() as u64);
+                            extra.word(heights as u64);
+                            external |= self.has_aspect(heights);
+                            10
+                        }
                         Collection::Masonry { column_width, item_height, aspect } => {
                             extra.word((column_width.to_bits() as u64) << 32 | item_height.to_bits() as u64);
                             extra.word(aspect as u64);
@@ -1857,6 +1948,7 @@ impl Tree {
             match n.kind(self) {
                 Kind::Text(_) if n.fixed && n.first_child == NONE => {}
                 Kind::Text(s) | Kind::Image(ImageSrc::Symbol(s) | ImageSrc::Path(s)) => add(s),
+                Kind::Rich(i) => add(self.rich[i as usize].text),
                 Kind::Input { value, placeholder, .. } => { add(value); add(placeholder); }
                 _ => {}
             }
@@ -2179,12 +2271,12 @@ impl Tree {
         unsafe { (f.call)(&self.item_fns, f.at, v, i) }
     }
 
-    /// Whether `a` is one of this tree's masonry aspect closures.
+    /// Whether `a` is one of this tree's aspect or list-height closures.
     pub fn has_aspect(&self, a: u32) -> bool {
         a != NONE && (a as usize) < self.aspects.len()
     }
 
-    /// Reads masonry aspect closure `a` of this tree into `ratios`; see `AspectCall`.
+    /// Reads aspect or list-height closure `a` of this tree into `ratios`; see `AspectCall`.
     pub fn read_aspects(&self, a: u32, v: &dyn Any, ratios: &mut Vec<f32>, count: usize) -> bool {
         let f = self.aspects[a as usize];
         // SAFETY: `f` and its closure are this tree's, cleared together; `&self` keeps the closure while it runs.
@@ -2579,7 +2671,7 @@ fn push_template(t: &mut Tree, styled: StyledId) -> Node {
 fn append(t: &mut Tree, styled: StyledId, kind: Kind) -> Node {
     let idx = t.nodes.len() as u32;
     assert_ne!(idx, NONE, "too many nodes in one tree");
-    if matches!(kind, Kind::Text(_) | Kind::Input { .. } | Kind::Image(_) | Kind::Native(_) | Kind::Items { .. }) {
+    if matches!(kind, Kind::Text(_) | Kind::Rich(_) | Kind::Input { .. } | Kind::Image(_) | Kind::Native(_) | Kind::Items { .. }) {
         t.measure_leaves += 1;
         t.text_nodes += u32::from(matches!(kind, Kind::Text(_)));
     }
@@ -2664,6 +2756,45 @@ pub fn text(value: impl Display) -> Node {
     with_building(|t, b| {
         let s = t.push_display(b, &value);
         push_node(t, Kind::Text(s))
+    })
+}
+
+/// A piece of `rich(..)` text. Anything it doesn't set comes from the node: `span("hi").bold()`.
+#[inline(always)]
+pub fn span(value: impl Display) -> Span {
+    with_building(|t, b| {
+        let s = t.push_display(b, &value);
+        Span { serial: t.serial, text: s, data: SpanStyle::default() }
+    })
+}
+
+/// Text in several styles that wraps as one paragraph: `rich([span("Fixed in "), span("main").mono()])`.
+pub fn rich(spans: impl IntoIterator<Item = Span>) -> Node {
+    let spans: Vec<Span> = spans.into_iter().collect();
+    with_tree(|t| {
+        let first = t.spans.len() as u32;
+        let start = t.strings.len() as u32;
+        let mut len = 0u32;
+        let mut count = 0u32;
+        for s in spans {
+            assert!(
+                t.serial == s.serial,
+                "this span was built in a different render; spans can't be kept between renders or \
+                 moved between views. Build it again where it's used"
+            );
+            let from = s.text.start as usize;
+            let to = from + s.text.len as usize;
+            t.strings.extend_from_within(from..to);
+            let mut data = s.data;
+            len += s.text.len;
+            data.end = len;
+            t.spans.push(data);
+            count += 1;
+        }
+        let text = Str { start, len };
+        t.rich.push(Rich { text, first, len: count });
+        let idx = t.rich.len() as u32 - 1;
+        push_node(t, Kind::Rich(idx))
     })
 }
 
@@ -2783,9 +2914,9 @@ pub fn button(content: Node) -> Node {
     b.ax(Role::Button)
 }
 
-/// `count` fixed-height rows; only visible rows are built. Set `.item_height(..)` and `.item(..)`.
+/// `count` rows; only visible rows are built. Set `.item_height(..)` or `.item_heights(..)`, and `.item(..)`.
 pub fn list(count: usize) -> Node {
-    new_node(Kind::Items { count: count as u32, layout: Collection::List { item_height: 24.0 }, item: NONE })
+    new_node(Kind::Items { count: count as u32, layout: Collection::List { item_height: 24.0, heights: NONE }, item: NONE })
         .style(|s| s.overflow = Overflow::ScrollY)
 }
 
@@ -3965,10 +4096,10 @@ impl Node {
         assert!(is_input, "`.{what}(..)` only applies to `input(..)` and `editor(..)` nodes");
     }
 
-    /// Row height for a `list`, or uniform item height for a `masonry` grid.
+    /// Row height for a `list` (unless `.item_heights(..)` is set), or uniform item height for a `masonry` grid.
     pub fn item_height(self, h: impl Points) -> Node {
         self.with(|t, i| match t.kind_mut(i) {
-            Kind::Items { layout: Collection::List { item_height }, .. }
+            Kind::Items { layout: Collection::List { item_height, .. }, .. }
             | Kind::Items { layout: Collection::Masonry { item_height, .. }, .. } => *item_height = h.points(),
             _ => panic!("`.item_height(..)` only applies to `list(..)` and `masonry(..)` nodes"),
         });
@@ -3984,43 +4115,58 @@ impl Node {
         self
     }
 
+    /// Height of row `i` of a `list` whose rows differ, in points. Asked for every row each time the view renders, so look it up, don't measure it there.
+    pub fn item_heights<V: 'static>(self, f: impl Fn(&V, usize) -> f32 + 'static) -> Node {
+        self.with(|t, i| {
+            let n = t.aspects.len() as u32;
+            let Kind::Items { layout: Collection::List { heights, .. }, .. } = t.kind_mut(i) else {
+                panic!("`.item_heights(..)` only applies to `list(..)` nodes; a `masonry` takes `.item_aspect(..)`")
+            };
+            *heights = n;
+            t.aspects.push(Self::pack_aspect(&mut t.aspect_fns, f));
+        });
+        self
+    }
+
     /// Width / height of item `i` in a `masonry`, for variable-height items.
     pub fn item_aspect<V: 'static>(self, f: impl Fn(&V, usize) -> f32 + 'static) -> Node {
-        fn pack<V: 'static, F: Fn(&V, usize) -> f32 + 'static>(fns: &mut Closures, f: F) -> Packed<AspectCall> {
-            unsafe fn call<V: 'static, F: Fn(&V, usize) -> f32>(fns: &Closures, at: u32, v: &dyn Any, ratios: &mut Vec<f32>, count: usize) -> bool {
-                // SAFETY: `at` is where `pack` pushed this `F` (`Tree::read_aspects`).
-                let f = unsafe { fns.get::<F>(at) };
-                let v = downcast_ref::<V>(v);
-                if ratios.len() != count {
-                    ratios.clear();
-                    ratios.reserve(count);
-                    let dst = &mut ratios.spare_capacity_mut()[..count];
-                    for (i, slot) in dst.iter_mut().enumerate() {
-                        slot.write(f(v, i));
-                    }
-                    // SAFETY: all `count` slots in `0..count` were initialized above after `clear()`.
-                    unsafe { ratios.set_len(count); }
-                    return false;
-                }
-                let mut same = true;
-                for (i, r) in ratios.iter_mut().enumerate() {
-                    let new = f(v, i);
-                    same &= new.to_bits() == r.to_bits();
-                    *r = new;
-                }
-                same
-            }
-            Packed { at: fns.push(f), call: call::<V, F> }
-        }
         self.with(|t, i| {
             let n = t.aspects.len() as u32;
             let Kind::Items { layout: Collection::Masonry { aspect, .. }, .. } = t.kind_mut(i) else {
                 panic!("`.item_aspect(..)` only applies to `masonry(..)` nodes")
             };
             *aspect = n;
-            t.aspects.push(pack(&mut t.aspect_fns, f));
+            t.aspects.push(Self::pack_aspect(&mut t.aspect_fns, f));
         });
         self
+    }
+
+    /// Packs a closure that answers an item's ratio or height into `fns`, for `item_aspect` and `item_heights`.
+    fn pack_aspect<V: 'static, F: Fn(&V, usize) -> f32 + 'static>(fns: &mut Closures, f: F) -> Packed<AspectCall> {
+        unsafe fn call<V: 'static, F: Fn(&V, usize) -> f32>(fns: &Closures, at: u32, v: &dyn Any, ratios: &mut Vec<f32>, count: usize) -> bool {
+            // SAFETY: `at` is where `pack_aspect` pushed this `F` (`Tree::read_aspects`).
+            let f = unsafe { fns.get::<F>(at) };
+            let v = downcast_ref::<V>(v);
+            if ratios.len() != count {
+                ratios.clear();
+                ratios.reserve(count);
+                let dst = &mut ratios.spare_capacity_mut()[..count];
+                for (i, slot) in dst.iter_mut().enumerate() {
+                    slot.write(f(v, i));
+                }
+                // SAFETY: all `count` slots in `0..count` were initialized above after `clear()`.
+                unsafe { ratios.set_len(count); }
+                return false;
+            }
+            let mut same = true;
+            for (i, r) in ratios.iter_mut().enumerate() {
+                let new = f(v, i);
+                same &= new.to_bits() == r.to_bits();
+                *r = new;
+            }
+            same
+        }
+        Packed { at: fns.push(f), call: call::<V, F> }
     }
 
     /// Builds item `i` of a `list` or `masonry`. Called only for visible items.
@@ -4273,6 +4419,7 @@ pub(crate) fn describe(tree: &Tree, idx: u32) -> String {
             (_, Dir::Stack) => "stack".to_string(),
         },
         Kind::Text(t) => format!("text {:?}", tree.str(t)),
+        Kind::Rich(i) => format!("rich {:?}", tree.str(tree.rich[i as usize].text)),
         Kind::Image(ImageSrc::Path(p)) => format!("image {}", tree.str(p)),
         Kind::Image(ImageSrc::Symbol(p)) => format!("symbol {}", tree.str(p)),
         Kind::Image(ImageSrc::Bytes(b)) => format!("image ({} bytes)", b.len()),

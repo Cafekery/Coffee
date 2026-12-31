@@ -79,6 +79,7 @@ pub mod probe;
 #[cfg(not(target_arch = "wasm32"))]
 mod queue;
 mod raster;
+mod rich;
 #[cfg(not(target_arch = "wasm32"))]
 mod record;
 mod scene;
@@ -103,7 +104,7 @@ pub use image::{image_size, Pixels};
 pub use geom::{pt, size, Insets, Point, Rect, Size};
 pub use gradient::Gradient;
 pub use node::{
-    button, canvas, col, editor, image, input, keep, list, masonry, row, spacer, stack, symbol, text, view, AnyView,
+    button, canvas, col, editor, image, input, keep, list, masonry, rich, row, span, spacer, stack, symbol, text, view, AnyView,
     IntoChild, IntoImage, LineStyle, Node, Points, Role, TextEdit,
 };
 pub use style::{rgb, rgba, round_lengths, Anchor, Color, Cursor, Curve, Font, Haptic, Shadow, Spring};

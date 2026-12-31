@@ -5,7 +5,7 @@
 
 use crate::app::Cx;
 use crate::event::{Event, Mods, Phase};
-use crate::geom::{Point, Rect, Zoom};
+use crate::geom::{Point, Rect, Size, Zoom};
 use crate::node::{self, HandlerKind, Hit, Kind, Tree, NONE};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::platform;
@@ -979,7 +979,9 @@ impl InputState {
         let tree = slots.get(view)?.tree.as_deref()?;
         if tree.serial != nodes.view_serials[view] { return None; }
         if !*nodes.style_only.get_or_init(|| nodes.direct.iter().all(|n| {
-            n.tree() == key && tree.nodes[n.idx() as usize].style.cursor == Cursor::Arrow
+            let node = &tree.nodes[n.idx() as usize];
+            n.tree() == key && node.style.cursor == Cursor::Arrow
+                && !matches!(node.kind(tree), Kind::Rich(k) if crate::rich::has_cursor(tree, k))
                 && !handlers(tree, n.idx()).any(|h| matches!(tree.handlers[h as usize].kind, HandlerKind::Move | HandlerKind::Hover))
         })) { return None; }
 
@@ -1484,6 +1486,36 @@ impl InputState {
     }
 }
 
+/// Which span of rich node `idx` is under window point `p`, relative to its frame rect.
+fn span_at_frame(tree: &Tree, idx: u32, rect: Rect, p: Point, scale: f32) -> Option<usize> {
+    let node = &tree.nodes[idx as usize];
+    let Kind::Rich(i) = node.kind(tree) else { return None };
+    let (b, pad) = (node.style.border, node.style.pad);
+    let content = Size {
+        w: (rect.w - b[1] - b[3] - pad[1] - pad[3]).max(0.0),
+        h: (rect.h - b[0] - b[2] - pad[0] - pad[2]).max(0.0),
+    };
+    let pos = Point { x: p.x - rect.x - b[3] - pad[3], y: p.y - rect.y - b[0] - pad[0] };
+    crate::rich::span_at(tree, i, &node.style, content, pos, scale)
+}
+
+/// The cursor node `idx` asks for at window point `p`: a rich span's cursor, else the node's.
+fn cursor_under(tree: &Tree, idx: u32, rect: Rect, p: Point, scale: f32) -> Option<Cursor> {
+    let node = &tree.nodes[idx as usize];
+    if let Kind::Rich(i) = node.kind(tree)
+        && let Some(si) = span_at_frame(tree, idx, rect, p, scale)
+    {
+        let r = tree.rich[i as usize];
+        if (si as u32) < r.len
+            && let Some(c) = tree.spans[r.first as usize + si].cursor
+        {
+            return Some(c);
+        }
+    }
+    let c = node.style.cursor;
+    (c != Cursor::Arrow).then_some(c)
+}
+
 impl Cx {
     /// The tree a node `window` painted came from. None if it's gone since that paint: its view
     /// was released, or re-rendered for another window that shows it too.
@@ -1537,6 +1569,13 @@ impl Cx {
         let generation = self.slots[view as usize].generation;
         let (zoom, own) = self.windows[window].input.placed(fi);
         let at = zoom.undo(event.window_pos);
+        let rel = Point { x: at.x - own.x, y: at.y - own.y };
+        let span = if matches!(kind, HandlerKind::Click | HandlerKind::Press | HandlerKind::RightClick | HandlerKind::Move) {
+            let scale = self.windows[window].scale as f32;
+            span_at_frame(tree, n.idx(), own, at, scale)
+        } else {
+            None
+        };
         let mut ran = 0;
         for h in overflow.into_iter().rev().chain(inline[..len].iter().rev().copied()) {
             if self.slots[view as usize].generation != generation {
@@ -1546,7 +1585,7 @@ impl Cx {
             let slot = &mut self.slots[view as usize];
             let mut value = slot.value.take().expect("view value lent out during dispatch");
             node::check_handler_type(tree.handlers[h as usize].expects, ((*value).type_id(), slot.type_name));
-            let e = Event { pos: Point { x: at.x - own.x, y: at.y - own.y }, ..*event };
+            let e = Event { pos: rel, span, ..*event };
             let prev = self.dispatching.replace((window, view));
             let prev_running = self.running.replace((view, generation));
             let prev_window = self.current_window.replace(window);
@@ -1710,7 +1749,8 @@ impl Cx {
         let mut now = std::mem::take(&mut input.hover_old);
         now.clear();
         let input = &self.windows[window].input;
-        let mut cursor = Cursor::Arrow;
+        let scale = self.windows[window].scale as f32;
+        let mut cursor: Option<Cursor> = None;
         let mut recheck = input.dragging.is_some() || input.drag_entered;
         let mut repaint = false;
         let mut source = None;
@@ -1726,7 +1766,12 @@ impl Cx {
                 recheck = extra.first_handler != NONE && handlers(tree, n.idx()).any(|h| {
                     matches!(tree.handlers[h as usize].kind, HandlerKind::Move | HandlerKind::Hover)
                 });
-                if cursor == Cursor::Arrow { cursor = node.style.cursor; }
+                if cursor.is_none() {
+                    cursor = match input.pointer {
+                        Some(p) => cursor_under(tree, n.idx(), n.rect, p, scale),
+                        None => (node.style.cursor != Cursor::Arrow).then_some(node.style.cursor),
+                    };
+                }
                 repaint |= extra.hover != NONE && !input.hovered.contains(&n.id);
             }
         }
@@ -1772,7 +1817,7 @@ impl Cx {
         let input = &mut self.windows[window].input;
         input.hover_path = path;
         input.hover_old = old;
-        if recheck { self.update_cursor(window); } else { self.apply_cursor(window, cursor); }
+        if recheck { self.update_cursor(window); } else { self.apply_cursor(window, cursor.unwrap_or(Cursor::Arrow)); }
         if repaint {
             self.request_repaint(window);
         }
@@ -1792,9 +1837,17 @@ impl Cx {
             Cursor::Arrow
         } else {
             let dragged = input.dragging.and_then(|id| input.find(id)).map(|i| input.nodes.node_at(i));
+            let pointer = input.pointer;
+            let scale = self.windows[window].scale as f32;
             let cursor_of = |n: FrameNode| -> Option<Cursor> {
-                let c = self.tree_of(window, &n)?.nodes[n.idx() as usize].style.cursor;
-                (c != Cursor::Arrow).then_some(c)
+                let tree = self.tree_of(window, &n)?;
+                match pointer {
+                    Some(p) => cursor_under(tree, n.idx(), n.rect, p, scale),
+                    None => {
+                        let c = tree.nodes[n.idx() as usize].style.cursor;
+                        (c != Cursor::Arrow).then_some(c)
+                    }
+                }
             };
             dragged
                 .and_then(cursor_of)

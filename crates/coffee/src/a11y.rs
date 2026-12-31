@@ -114,15 +114,17 @@ impl Cx {
                 continue;
             }
             let role = match tree.role(n.idx()) {
-                Role::Auto if clickable && !matches!(kind, Kind::Input { .. }) => Role::Button,
+                Role::Auto if clickable && !matches!(kind, Kind::Input { .. } | Kind::Rich(_)) => Role::Button,
                 role => role,
             };
             let says = !label.is_empty() || ax.value.is_some() || ax.id.len > 0 || !ax.subrole.is_empty() || ax.level.is_some() || ax.selected.is_some();
             let (name, text) = match kind {
                 _ if native => ("AXUnknown", None),
                 Kind::Text(s) if role == Role::StaticText => (role.name(), Some(s)),
+                Kind::Rich(i) if role == Role::StaticText => (role.name(), Some(tree.rich[i as usize].text)),
                 _ if role != Role::Auto => (role.name(), None),
                 Kind::Text(s) if !inherited.control => ("AXStaticText", Some(s)),
+                Kind::Rich(i) if !inherited.control => ("AXStaticText", Some(tree.rich[i as usize].text)),
                 Kind::Input { value, .. } => ("AXTextField", Some(value)),
                 Kind::Image(ImageSrc::Path(_) | ImageSrc::Symbol(_)) if !label.is_empty() && !inherited.control => ("AXImage", None),
                 Kind::Items { .. } => ("AXList", None),
@@ -138,6 +140,8 @@ impl Cx {
                 Cow::Borrowed(label)
             } else if let (Kind::Text(s), None) = (kind, text) {
                 Cow::Borrowed(ax_str(tree, s))
+            } else if let Kind::Rich(i) = kind {
+                Cow::Borrowed(ax_str(tree, tree.rich[i as usize].text))
             } else if control && !secure {
                 self.text_under(window, i as u32, nodes)
             } else if let Kind::Input { placeholder, .. } = kind {
@@ -207,8 +211,12 @@ impl Cx {
                 break;
             }
             *i += 1;
-            if let Some((tree, _, Kind::Text(s))) = self.painted_data(window, n) {
-                return Some(ax_str(tree, s));
+            if let Some((tree, _, kind)) = self.painted_data(window, n) {
+                match kind {
+                    Kind::Text(s) => return Some(ax_str(tree, s)),
+                    Kind::Rich(i) => return Some(ax_str(tree, tree.rich[i as usize].text)),
+                    _ => {}
+                }
             }
         }
         None

@@ -40,6 +40,9 @@ pub struct Event<'a> {
     pub repeat: bool,
     /// For `cx.alert`'s answer: which button was pressed, counting from 0 in the order added.
     pub button: usize,
+    /// For a click, press, right click or pointer move on a `rich(..)` node: which of its spans is
+    /// under the pointer, counting from 0.
+    pub span: Option<usize>,
     /// For `cx.alert`'s answer: its suppression checkbox was ticked.
     pub suppressed: bool,
 }

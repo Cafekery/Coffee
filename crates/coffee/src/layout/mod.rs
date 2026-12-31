@@ -213,7 +213,7 @@ fn reusable(t: &Tree) -> bool {
     !t.has_transitions && t.kinds.iter().all(|&kind| match kind {
         Kind::View { .. } => !t.embedded.is_empty(),
         Kind::Native(_) | Kind::Image(ImageSrc::Path(_)) => false,
-        Kind::Items { layout: Collection::Masonry { aspect, .. }, .. } => !t.has_aspect(aspect),
+        Kind::Items { layout: Collection::Masonry { aspect, .. } | Collection::List { heights: aspect, .. }, .. } => !t.has_aspect(aspect),
         _ => true,
     })
 }
@@ -1043,7 +1043,7 @@ impl Pass<'_> {
         }
         let pb = [pad_border(s, 0), pad_border(s, 1)];
         let content = if let [Some(w), None] = size
-            && matches!(n.kind(c.tree), Kind::Text(_) | Kind::Input { .. } | Kind::Image(_) | Kind::Native(_))
+            && matches!(n.kind(c.tree), Kind::Text(_) | Kind::Rich(_) | Kind::Input { .. } | Kind::Image(_) | Kind::Native(_))
             && let Some(natural) = self.eng.memo[slot].natural(self.eng.pass)
             && (w - pb[0]).max(0.0) >= natural[0]
         {
@@ -1138,7 +1138,7 @@ impl Pass<'_> {
                     r
                 }
             },
-            Kind::Text(_) | Kind::Input { .. } | Kind::Image(_) | Kind::Native(_) => {
+            Kind::Text(_) | Kind::Rich(_) | Kind::Input { .. } | Kind::Image(_) | Kind::Native(_) => {
                 let max_w = f.inner[0].unwrap_or(f.avail[0]);
                 let (slot, pass) = (c.base + idx as usize, self.eng.pass);
                 if let Some(size) = self.eng.memo[slot].natural(pass)

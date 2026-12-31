@@ -377,21 +377,14 @@ impl Axis {
     }
 
     /// New bounds. A drag keeps its stretch, an idle axis left outside springs back from `now`
-    /// (or clamps when there's no `now`), a coast re-aims at the new edge.
+    /// (or clamps when there's no `now`), a coast re-aims at the new edge, and a spring or ease
+    /// aimed past the new edge springs back from where it is (or re-aims at the new edge).
     #[inline(never)]
     fn resize(&mut self, viewport: f64, content: f64, now: Option<f64>) {
         self.viewport = viewport;
         self.max = (content - viewport).max(0.0);
         match self.motion {
-            Motion::Idle => {
-                let s = self.stretch();
-                if s == 0.0 { return; }
-                match now {
-                    Some(now) if self.is_ios() => self.motion = Motion::Bounce { start: now, edge: self.edge_of(s), s0: s, v0: 0.0 },
-                    Some(now) => self.motion = Motion::Spring { start: now, edge: self.edge_of(s), s0: s, a: 0.0 },
-                    None => self.pos -= s,
-                }
-            }
+            Motion::Idle => self.settle_outside(now),
             Motion::Drag => {
                 let slope = if self.is_ios() { IOS_ELASTIC_SLOPE } else { ELASTIC_SLOPE };
                 self.force = rebound_signed(self.stretch(), viewport, slope);
@@ -400,10 +393,36 @@ impl Axis {
                 let room = if curve.dir() > 0.0 { self.max - from } else { from };
                 self.motion = Motion::Coast { start, from, curve, edge_at: curve.time_to(room.max(0.0)) };
             }
+            Motion::Spring { edge, .. } if edge > self.max => self.settle_outside(now),
+            Motion::Ease { start, from, to } if to > self.max => {
+                if from <= self.max {
+                    self.motion = Motion::Ease { start, from, to: self.max };
+                } else {
+                    self.settle_outside(now);
+                }
+            }
             Motion::Bounce { start, s0, v0, .. } if IOS_PHYSICS => {
                 self.motion = Motion::Bounce { start, edge: if s0 < 0.0 { 0.0 } else { self.max }, s0, v0 };
             }
             _ => {}
+        }
+    }
+
+    /// Springs back from where the offset is now to the edge it is past, or clamps there when
+    /// there's no `now`; an offset already inside the content just goes idle.
+    fn settle_outside(&mut self, now: Option<f64>) {
+        let s = self.stretch();
+        if s == 0.0 {
+            self.motion = Motion::Idle;
+            return;
+        }
+        match now {
+            Some(now) if self.is_ios() => self.motion = Motion::Bounce { start: now, edge: self.edge_of(s), s0: s, v0: 0.0 },
+            Some(now) => self.motion = Motion::Spring { start: now, edge: self.edge_of(s), s0: s, a: 0.0 },
+            None => {
+                self.pos -= s;
+                self.motion = Motion::Idle;
+            }
         }
     }
 }

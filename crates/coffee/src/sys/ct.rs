@@ -99,6 +99,15 @@ unsafe extern "C" {
     fn CTRunGetGlyphs(run: CFTypeRef, range: CFRange, out: *mut u16);
     fn CTRunGetPositions(run: CFTypeRef, range: CFRange, out: *mut CGPoint);
     fn CTRunGetStringIndices(run: CFTypeRef, range: CFRange, out: *mut CFIndex);
+    fn CTRunGetTypographicBounds(run: CFTypeRef, range: CFRange, ascent: *mut CGFloat, descent: *mut CGFloat, leading: *mut CGFloat) -> f64;
+}
+
+/// The private attributed-string key naming a rich text span, and the span's index as a CFNumber.
+fn span_key() -> CFTypeRef {
+    thread_local! {
+        static KEY: CfString = CfString::new("CoffeeSpan");
+    }
+    KEY.with(|k| k.0.ptr())
 }
 
 /// Owns the result of a CoreText Create/Copy call; `None` when CoreText returned null.
@@ -530,6 +539,31 @@ impl CtTypesetter {
         CtTypesetter(own(p).expect("CTTypesetterCreateWithAttributedString returned null"))
     }
 
+    /// A typesetter over `text` whose UTF-16 ranges in `spans` each use their own font, with the
+    /// range's index in the list as a private "CoffeeSpan" attribute for `CtRun::span`. `kern`
+    /// points of extra advance go after each of the first `kern_len16` UTF-16 units.
+    pub fn with_fonts(text: &CfString, spans: &[(Range<usize>, &CtFont)], kern: f64, kern_len16: usize) -> CtTypesetter {
+        let s = CfAttributedString::new(text);
+        let key = span_key();
+        for (i, (range, font)) in spans.iter().enumerate() {
+            let index = CfNumber::i64(i as i64);
+            // SAFETY: CoreText's constant font key and our live CFString key, with a live CTFont
+            // and CFNumber as values.
+            unsafe {
+                s.set_raw(range.start, range.len(), kCTFontAttributeName, font.0.ptr());
+                s.set_raw(range.start, range.len(), key, index.0.ptr());
+            }
+        }
+        if kern != 0.0 && kern_len16 > 0 {
+            let k = CfNumber::f64(kern);
+            // SAFETY: CoreText's constant kern key with a live CFNumber.
+            unsafe { s.set_raw(0, kern_len16, kCTKernAttributeName, k.0.ptr()) };
+        }
+        // SAFETY: a live attributed string.
+        let p = unsafe { CTTypesetterCreateWithAttributedString(s.0.ptr()) };
+        CtTypesetter(own(p).expect("CTTypesetterCreateWithAttributedString returned null"))
+    }
+
     /// How many UTF-16 units from `start` fit on a line `width` points wide (at least one cluster).
     pub fn suggest_line_break(&self, start: usize, width: f64) -> usize {
         unsafe { CTTypesetterSuggestLineBreak(self.0.ptr(), start as CFIndex, width) as usize }
@@ -718,6 +752,31 @@ impl CtRun<'_> {
 
     pub fn is_rtl(&self) -> bool {
         unsafe { CTRunGetStatus(self.run) & RUN_STATUS_RTL != 0 }
+    }
+
+    /// The span index the run's glyphs carry, if the typesetter gave them one (`with_fonts`).
+    pub fn span(&self) -> Option<u32> {
+        // SAFETY: the live run owns its Get-rule attribute dictionary; the key is our live
+        // private CFString and the value is a CFNumber when present.
+        unsafe {
+            let attrs = CTRunGetAttributes(self.run);
+            if attrs.is_null() {
+                return None;
+            }
+            let raw = CFDictionaryGetValue(attrs, span_key());
+            if raw.is_null() {
+                return None;
+            }
+            let v = Cf::retain(raw)?;
+            number_i64(&v).map(|n| n as u32)
+        }
+    }
+
+    /// The run's typographic advance width in points.
+    pub fn typographic_width(&self) -> f64 {
+        let (mut a, mut d, mut l) = (0.0, 0.0, 0.0);
+        // SAFETY: an empty range asks for the whole run; the out pointers are live locals.
+        unsafe { CTRunGetTypographicBounds(self.run, CFRange::new(0, 0), &mut a, &mut d, &mut l) }
     }
 
     /// Borrow the run's glyph ids and positions, copying into scratch only if needed.

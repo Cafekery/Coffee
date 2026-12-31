@@ -121,11 +121,13 @@ These are free functions that each return a `Node`.
 | `spacer()` | an empty box that takes up the leftover space in a row or column |
 | `button(node)` | a box with a subtle hover and no other chrome; add `.on_click` and style it yourself; its hover/pressed backgrounds replace your `.bg` while they apply, so colored buttons set their own `.hover(..)` |
 | `text(value)` | any `impl Display`: `text("hi")`, `text(n)`, `text(format!(..))` |
+| `rich(spans)` | text in several styles that wraps as one paragraph: `rich([span("Fixed in "), span("main").mono()])` |
+| `span(value)` | one piece of `rich(..)`, any `impl Display`; chain `.color .size .font .mono .weight .bold .medium .italic .bg .rounded .underline .strikethrough .cursor` |
 | `symbol("folder")` | an SF Symbol, sized with `.size(..)` and tinted with `.color(..)` |
 | `image(src)` | an `IntoImage`: `&str` or `&Path` (a file, `~/` expanded), `&'static [u8]` (`include_bytes!`), or `&Pixels`; decoded in the background at the size it's drawn. A PDF (a `.pdf` file, or bytes starting `%PDF-`) is vector art: its first page is drawn by CoreGraphics at the size it's shown, so it's sharp at any size, and it lays out at its page's size in points |
 | `input(&value)` | a single-line text field; needs `.key(..)` and `.on_change(..)` (new text in `e.text`) |
 | `editor(&value)` | a multi-line text editor; same rules as `input` |
-| `list(n)` | `n` fixed-height rows, only the visible ones built: `.item_height(h).item(\|this: &V, i\| node)`; needs `.key(..)` |
+| `list(n)` | `n` rows, only the visible ones built: `.item_height(h)` for equal rows, or `.item_heights(\|this: &V, i\| h_i)` when rows differ, then `.item(\|this: &V, i\| node)`; needs `.key(..)` |
 | `masonry(n)` | items in columns: `.column_width(w)`, then `.item_height(h)` (uniform grid) or `.item_aspect(\|this: &V, i\| w / h)` (masonry), then `.item(..)`; needs `.key(..)` |
 | `canvas(\|c: &mut Canvas, bounds: Rect\| ..)` | you paint; give it a size or `.grow()`; the closure runs every frame it's painted, so capture data by value |
 | `native::switch(on)` | the system switch; `.on_change` gets `e.value` (1.0 on, 0.0 off); `.enabled(false)` greys it out and stops changes while false |
@@ -344,6 +346,20 @@ colour chosen from `cx.is_dark()`.
 | `edit_command(f)` | an `input` or `editor` asks `f(text, selection, command)` before taking an editing command, where `command` is AppKit's selector name (`"insertNewline:"`, `"insertTab:"`, `"insertBacktab:"`); `f` returns `Some(TextEdit { range, replacement, selection })` to replace `range` with `replacement` as one undo step (byte offsets; `selection` is in the new text) and select `selection`, or `None` to let the field handle the command. Not called during an IME composition; a single-line input turns line breaks in `replacement` into spaces |
 | `line_style(f)` | an `editor` draws each line as `f(line)` says, returning `LineStyle { hang, indent: (spaces, advance), marker: Some((at, '•')) }`: wrapped rows start under the text after the line's first `hang` bytes, its first `spaces` spaces advance `advance` points each, and the character at byte `at` is drawn as another of the same UTF-16 length; `LineStyle::default()` changes nothing. Only the drawing changes: the caret, selection, copying, undo and `on_change` keep the stored text. `f` depends on the line alone and runs only when text changes. Mac and iOS; a right-to-left line, and every line in the browser, draws plain |
 
+**Mixed-style text.** `rich(..)` takes `span(..)` pieces and wraps them as one paragraph. The node's own text styles (`size`, `font`, `weight`, `italic`, `color`, `tracking`, `line_height`, `lines`, `truncate`, `text_center`, `text_end`, `stroke`, `font_smoothing`) apply to the whole paragraph; a span's override wins for its piece. Each span can set its own `color`, `size`, `font`, `mono`, `weight`, `bold`, `medium`, `italic`, a background `bg` with `rounded`, `underline`, `strikethrough`, and the pointer `cursor` over it. A click, press, right click or pointer move on the rich node reports which span is under the pointer in `e.span`, counting from 0, so a link is just a span with a cursor and an `on_click` that checks `e.span`:
+
+```rust
+let paragraph = rich([
+    span("Fixed in "),
+    span("main").mono().color(rgb(0x4c9aff)).underline().cursor(Cursor::Pointer),
+])
+.on_click(|_: &mut App, e, cx| {
+    if e.span == Some(1) {
+        cx.open_url("https://example.com/main");
+    }
+});
+```
+
 **State styling and animation**
 
 | method | effect |
@@ -406,7 +422,7 @@ in window points with its share from 0 to 1. `Cx::preheat_id(key)` is the `id` o
 `Event` fields: `pos`, `window_pos` (`Point`), `delta` (`Point`), `precise` (`bool`), `phase`,
 `momentum` (`Phase`), `text` (`&str`), `value` (`f32`), `paths` (`Paths`), `mods`
 (`Mods { cmd, shift, alt, ctrl }`), `clicks` (`u32`), `key` (`&str`), `repeat` (`bool`), `button` (`usize`),
-`suppressed` (`bool`). Fields that don't
+`suppressed` (`bool`), `span` (`Option<usize>`). Fields that don't
 apply to the event hold their defaults.
 
 **Touches.** On a phone a finger is the pointer: it goes down, moves and lifts as the left button, so
@@ -508,6 +524,7 @@ hardware keyboard and an iPhone's swipe.
 | `cx.windows() -> Vec<WindowId>` | every open window, front to back; panels and windows that aren't on screen, which AppKit doesn't order, follow the rest, oldest first |
 | `cx.ns_window(id) -> *mut c_void`, `cx.ns_view(id) -> *mut c_void` | its NSWindow, and the NSView that hosts the Metal layer, for what Coffee doesn't wrap; null once it has closed. The view can move into your own hierarchy, such as a split view's pane, even sized larger than the pane. On iOS the same pointers are the window's UIWindow and UIView, also named `cx.ui_window(id)` and `cx.ui_view(id)` |
 | `cx.set_title(id, "Title")` | sets its title |
+| `cx.set_vibrancy(id, Some(Material::Sidebar))`, `cx.set_vibrancy(id, None)` | changes the material the window shows through, or makes it opaque again; a window opened `.transparent()` or `.borderless()`, or hosting a `.below()` view, stays see-through and only hides the material |
 | `cx.begin_sheet(parent, sheet)`, `cx.sheet_parent(sheet)` | makes `sheet`, a window opened with `.hidden()`, a sheet of `parent`: attached at its top, `parent` dimmed and out of reach until `cx.close_window(sheet)`. It attaches at the end of the turn, once the sheet's first frame is drawn, and only while `parent` is on screen: with a hidden parent AppKit would put both windows on screen, so nothing is begun and `sheet_parent(sheet)` is what reports the pair. Position and dimming come from AppKit and show only on a real screen |
 | `cx.activate_window(id)` | brings it to the front and makes it key, with the app active; also how a `.hidden()` window comes on screen. Asked for from inside a press in a window of the same tab group (an `on_press` that switches documents), it comes forward when the button is up, because AppKit leaves both windows on screen otherwise. In a test run (`run_test`) nothing comes on screen: the window only becomes the key window (`key_window()` and `is_key_window()` say so, the window that was key loses it), and closing it gives key back to the window that had it before, the one made key last of those still open |
 | `cx.set_corner_radius(id, Some(26.0))`, `cx.corner_radius(id)`, `cx.system_corner_radius(id)` | the window's corner radius, which the window server applies to its clip and shadow at once, so setting it each frame animates it; `None` goes back to the system's, read with `system_corner_radius`. Private AppKit API: on a macOS without it, setting does nothing |
@@ -1248,7 +1265,8 @@ shapes relative to `bounds`. Methods:
 - `stroke_with(&path, &Stroke, color)`: its outline with the ends, corners and dashes the `Stroke` says
 - `image(&pixels, src, dst)`: the part `src` of a `Pixels` (in its own pixels from its top-left, not points) scaled into `dst` (points, edges on the device pixel grid); sampling stays inside `src`, so scaled tiles of one picture don't blend into each other. A `src` outside the pixels panics
 - `image_alpha(&pixels, src, dst, opacity)`: the same drawn at `opacity`, 0 to 1
-- `text(s, origin, size, color)`
+- `text(s, origin, size, color)`: in the system font at weight 400
+- `text_with(s, origin, size, weight, font, color)`: the same in a font and weight of its own (`text_width` measures it); a file font that hasn't loaded draws nothing until it lands
 
 **`Path`** is a shape outline: `Path::new()`, then `.move_to(p)`, `.line_to(p)`, `.quad_to(ctrl, p)`,
 `.cubic_to(c1, c2, p)`, `.arc(center, radius, start, sweep)` (radians, 0 pointing right, positive
@@ -1291,7 +1309,7 @@ callbacks it caused, before it returns:
 | `tree(depth)`, `hit(x, y)`, `a11y()` | what `coffee tree`, `hit` and `a11y --local` print |
 | `shot(path)`, `pixels() -> Shot`, `pixels_wide() -> Option<WideShot>` | the window as the GPU drew it, as a PNG or as BGRA bytes; for a `.wide_gamut()` window `pixels_wide` is what its float16 layer holds (premultiplied extended-sRGB RGBA floats, a colour outside sRGB outside 0 to 1), `None` for any other |
 | `perf(n, Drive::Render \| Scroll(key) \| Wheel(key) \| Pinch(key))` | `n` frames, each after a re-render, a scroll, or a wheel or pinch event at the keyed node's center, and `coffee perf`'s report |
-| `settle()`, `frames_drawn()` | runs the background results (`cx.spawn`) and channel messages that have arrived, and draws frames until nothing asks for another (a result still being computed lands on a later `settle`: poll with a short sleep); frames the window has drawn, so a test can assert an idle window draws none |
+| `settle()`, `frames_drawn()` | runs the background results (`cx.spawn`) and channel messages that have arrived, and draws frames until nothing asks for another (a result still being computed lands on a later `settle`: poll with a short sleep); a spinner doesn't count: it never stops; frames the window has drawn, so a test can assert an idle window draws none |
 | `command("menubar View")` | any CLI command that answers at once, with its output; not `drag`, `scroll`, `pinch`, `drop`, `replay`, `record`, which play out over time |
 | `cx()`, `window()` | the `Cx`, for what the driver doesn't do (`cx.new`, `cx.scroll_offset("key")`); the window |
 | `anchor(key)`, `is_focused(key)` | `cx.anchor` and `cx.is_focused` in the driven window; `cx()` reads the key window, or failing that the newest, which is another window when several are open |

@@ -8,6 +8,7 @@
 
 mod font;
 mod raster;
+mod rich;
 mod shape;
 
 pub(crate) use font::FILE_FACES;
@@ -15,6 +16,7 @@ pub use raster::quarter_pixel_pens;
 pub use shape::full_line_layout;
 pub(crate) use raster::{pen_snapper, rasterize, rasterize_for_frame, snap_origin};
 pub(crate) use shape::mono::Rows as MonoRows;
+pub(crate) use rich::rich_layout;
 pub(crate) use shape::TextLayout;
 #[cfg(target_os = "macos")]
 pub(crate) use shape::{ItemLine, MonoEdits};
@@ -737,6 +739,11 @@ pub(crate) fn measure_node(memo: Option<&Cell<NodeText>>, text: &str, style: &St
     measure_keeping::<false>(memo, true, text, style, 0, max_width, scale)
 }
 
+/// The size a rich paragraph takes at `max_width` (`None` or a non-finite width is unbounded).
+pub(crate) fn measure_rich(text: &str, spans: &[crate::node::SpanStyle], style: &Style, max_width: Option<f32>, scale: f32) -> Size {
+    rich_layout(text, spans, style, max_width, scale).size
+}
+
 /// `measure` for a text input's text, whose layout keeps its lines for hit testing and carets.
 pub(crate) fn measure_input(text: &str, style: &Style, max_width: Option<f32>, scale: f32) -> Size {
     measure_keeping::<true>(None, false, text, style, 0, max_width, scale)
@@ -1235,6 +1242,10 @@ struct TextSystem {
     ascii: [NodeText; 16],
     /// Four-way `layout` hints, a set to a cache line (up to `DIRECT_SETS`).
     direct: DirectTable,
+    /// Rich-text paragraphs by the hash of their resolved layout inputs.
+    rich: HashMap<u64, rich::RichEntry>,
+    /// The resolved span faces of the rich-layout call in progress (scratch).
+    rich_faces: Vec<rich::RichFace>,
     /// Frame counter for cache eviction.
     epoch: u32,
     /// The window layout running now (`window_layout`), 0 outside one; each gets a new number.
@@ -1409,6 +1420,8 @@ impl TextSystem {
             nodes: Vec::new(),
             ascii: [NodeText::default(); 16],
             direct: DirectTable::default(),
+            rich: HashMap::new(),
+            rich_faces: Vec::new(),
             epoch: 0,
             measuring: 0,
             incremental: false,
@@ -1983,6 +1996,7 @@ impl TextSystem {
                 job.get_mut().expect("compact job lock poisoned").trim_worker(&mut budget);
             }
             self.compact.trim_idle(empty, &mut budget);
+            self.trim_idle_rich();
             if !self.fonts.trash.fonts.is_empty() { crate::paint::fonts_freed(); }
             self.fonts.trash.clear();
             self.fonts.trash = Trash::default();
@@ -2032,6 +2046,8 @@ impl TextSystem {
             self.wraps.remove_if(|_, _, w| gone(&self.unloaded, w.font), |w| evict_wrap(w, &mut fonts.trash));
         }
         queue_trash(&mut fonts.trash);
+        self.evict_rich();
+        queue_trash(&mut self.fonts.trash);
         self.compact.flush();
     }
 }

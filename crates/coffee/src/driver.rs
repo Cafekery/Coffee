@@ -141,7 +141,7 @@ impl Driver<'_> {
 
     /// Runs what's waiting (an edit AppKit reported, a timer, a background result or channel message that has arrived), and draws the window's frames until
     /// nothing asks for another, a moving thing's last included. Waits for the decodes of the images the window shows. Returns how many frames it drew; gives up
-    /// after 600 frames, or ten seconds of waiting for decodes.
+    /// after 600 frames, or ten seconds of waiting for decodes. A spinner doesn't count: it never stops.
     pub fn settle(&mut self) -> u32 {
         let mut drawn = 0;
         let start = std::time::Instant::now();

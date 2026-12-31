@@ -949,6 +949,8 @@ pub struct PlatformWindow {
     pub view: Strong,
     pub layer: Id,
     transparent: bool,
+    /// Opened `.borderless()` or `.transparent()`: see-through however its material changes.
+    always_transparent: bool,
     caret_layer: Cell<Id>,
     caret_shown: Cell<Option<NativeCaret>>,
     /// The Metal device, for the upper layer's.
@@ -1009,7 +1011,8 @@ impl PlatformWindow {
                 None => class!("NSWindow"),
             };
             let _: () = class!("NSWindow").send(sel!("setAllowsAutomaticWindowTabbing:"), (opts.tabbing.is_some(),));
-            let transparent = opts.borderless || opts.transparent || opts.vibrancy.is_some();
+            let always_transparent = opts.borderless || opts.transparent;
+            let transparent = always_transparent || opts.vibrancy.is_some();
             let defer = hidden
                 && DRAWING_FIRST_FRAMES.get()
                 && !transparent
@@ -1098,12 +1101,7 @@ impl PlatformWindow {
                     let container: Id = send(class!("NSView").0, sel!("alloc"), ());
                     let container: Id = send(container, sel!("initWithFrame:"), (rect,));
                     let _: () = send(container, sel!("setWantsLayer:"), (true,));
-                    let effect: Id = send(class!("NSVisualEffectView").0, sel!("alloc"), ());
-                    let effect: Id = send(effect, sel!("initWithFrame:"), (rect,));
-                    let _: () = send(effect, sel!("setMaterial:"), (material as isize,));
-                    let _: () = send(effect, sel!("setBlendingMode:"), (0isize,));
-                    let _: () = send(effect, sel!("setState:"), (1isize,));
-                    let _: () = send(effect, sel!("setAutoresizingMask:"), (18usize,));
+                    let effect = new_effect(rect, material);
                     let _: () = send(view, sel!("setAutoresizingMask:"), (18usize,));
                     let _: () = send(container, sel!("addSubview:"), (effect,));
                     let _: () = send(container, sel!("addSubview:"), (view,));
@@ -1142,6 +1140,7 @@ impl PlatformWindow {
                 view: Strong::own(view),
                 layer,
                 transparent,
+                always_transparent,
                 caret_layer: Cell::new(NIL),
                 caret_shown: Cell::new(None),
                 device,
@@ -1160,6 +1159,67 @@ impl PlatformWindow {
     /// Whether the desktop or a material shows through this window.
     pub fn is_transparent(&self) -> bool {
         self.transparent
+    }
+
+    /// Shows `material` through the window, or makes it opaque with `None`; a window opened
+    /// `.transparent()` or `.borderless()`, or hosting a `.below()` view, stays see-through and only
+    /// hides the material. Returns whether anything changed.
+    pub fn set_vibrancy(&mut self, material: Option<i32>) -> bool {
+        let window = self.window.id();
+        let metal = self.view.id();
+        // SAFETY: instance messages with the documented types on this window's live window, views and
+        // layers, on the main thread.
+        unsafe {
+            let content: Id = send(window, sel!("contentView"), ());
+            let effect = effect_view_in(content);
+            let showing = effect != NIL && !send::<_, bool>(effect, sel!("isHidden"), ());
+            let current = showing.then(|| send::<_, isize>(effect, sel!("material"), ()) as i32);
+            if material == current {
+                return false;
+            }
+            let ca = class!("CATransaction");
+            let _: () = ca.send(sel!("begin"), ());
+            let _: () = ca.send(sel!("setDisableActions:"), (true,));
+            match material {
+                Some(m) => {
+                    let effect = if effect != NIL {
+                        effect
+                    } else {
+                        let container = if content == metal { native::wrap_content(window, metal) } else { content };
+                        let frame: CGRect = send(container, sel!("bounds"), ());
+                        let effect = new_effect(frame, m);
+                        let _: () = send(container, sel!("addSubview:positioned:relativeTo:"), (effect, -1isize, metal));
+                        let _: () = send(effect, sel!("release"), ());
+                        effect
+                    };
+                    let _: () = send(effect, sel!("setMaterial:"), (m as isize,));
+                    let _: () = send(effect, sel!("setHidden:"), (false,));
+                    let _: () = send(self.layer, sel!("setOpaque:"), (false,));
+                    let _: () = send(self.layer, sel!("setBackgroundColor:"), (NIL,));
+                    let _: () = send(window, sel!("setOpaque:"), (false,));
+                    let clear: Id = class!("NSColor").send(sel!("colorWithSRGBRed:green:blue:alpha:"), (0.0f64, 0.0f64, 0.0f64, 0.0001f64));
+                    let _: () = send(window, sel!("setBackgroundColor:"), (clear,));
+                    self.transparent = true;
+                }
+                None => {
+                    if effect != NIL {
+                        let _: () = send(effect, sel!("setHidden:"), (true,));
+                    }
+                    if self.always_transparent || native::hosts_below(metal) {
+                        self.transparent = true;
+                    } else {
+                        let _: () = send(self.layer, sel!("setOpaque:"), (true,));
+                        let _: () = send(window, sel!("setOpaque:"), (true,));
+                        let _: () = send(self.layer, sel!("setBackgroundColor:"), (CGColorGetConstantColor(kCGColorBlack),));
+                        let background: Id = class!("NSColor").send(sel!("windowBackgroundColor"), ());
+                        let _: () = send(window, sel!("setBackgroundColor:"), (background,));
+                        self.transparent = false;
+                    }
+                }
+            }
+            let _: () = ca.send(sel!("commit"), ());
+            true
+        }
     }
 
     /// Moves, blinks or hides the insertion point without presenting another Metal frame.
@@ -1878,6 +1938,8 @@ impl PlatformWindow {
             let win = window.id();
             let content: Id = send(win, sel!("contentView"), ());
             let old_view = coffee_view_in(content);
+            let effect = effect_view_in(content);
+            let keep_container = old_view != NIL && old_view != content && effect != NIL;
             let rect = if old_view != NIL {
                 let b: CGRect = send(old_view, sel!("bounds"), ());
                 b
@@ -1926,7 +1988,13 @@ impl PlatformWindow {
             }
             let _: () = send(layer, sel!("setFramebufferOnly:"), (true,));
             let _: () = send(layer, sel!("setMaximumDrawableCount:"), (2usize,));
-            let transparent = opts.borderless || opts.transparent || opts.vibrancy.is_some();
+            let always_transparent = opts.borderless || opts.transparent;
+            let transparent = if keep_container {
+                let old_layer: Id = send(old_view, sel!("layer"), ());
+                !send::<_, bool>(old_layer, sel!("isOpaque"), ())
+            } else {
+                always_transparent || opts.vibrancy.is_some()
+            };
             let _: () = send(layer, sel!("setOpaque:"), (!transparent,));
             let _: () = send(win, sel!("setOpaque:"), (!transparent,));
             if !transparent {
@@ -1940,7 +2008,7 @@ impl PlatformWindow {
             let _: () = ca.send(sel!("begin"), ());
             let _: () = ca.send(sel!("setDisableActions:"), (true,));
             let _: () = send(win, sel!("setDelegate:"), (delegate,));
-            if opts.vibrancy.is_some() && old_view != NIL && old_view != content {
+            if keep_container {
                 let _: () = send(view, sel!("setAutoresizingMask:"), (18usize,));
                 let _: () = send(content, sel!("replaceSubview:with:"), (old_view, view));
             } else {
@@ -1957,6 +2025,7 @@ impl PlatformWindow {
                 view: Strong::own(view),
                 layer,
                 transparent,
+                always_transparent,
                 caret_layer: Cell::new(NIL),
                 caret_shown: Cell::new(None),
                 device,
@@ -1999,6 +2068,35 @@ impl PlatformWindow {
                 k.push(me);
             });
         }
+    }
+}
+
+/// A material view for `frame` behind the Metal view: behind the window, always active, resizing
+/// with it. Owned (+1) by the caller.
+fn new_effect(frame: CGRect, material: i32) -> Id {
+    // SAFETY: AppKit class and instance messages on the main thread; the caller releases it.
+    unsafe {
+        let effect: Id = send(class!("NSVisualEffectView").0, sel!("alloc"), ());
+        let effect: Id = send(effect, sel!("initWithFrame:"), (frame,));
+        let _: () = send(effect, sel!("setMaterial:"), (material as isize,));
+        let _: () = send(effect, sel!("setBlendingMode:"), (0isize,));
+        let _: () = send(effect, sel!("setState:"), (1isize,));
+        let _: () = send(effect, sel!("setAutoresizingMask:"), (18usize,));
+        effect
+    }
+}
+
+/// The NSVisualEffectView directly in `content`, the window's content view, if there is one.
+fn effect_view_in(content: Id) -> Id {
+    if content == NIL {
+        return NIL;
+    }
+    // SAFETY: `subviews`, `count`, `objectAtIndex:` and `isKindOfClass:` on a live view, on the main thread.
+    unsafe {
+        let subviews: Id = send(content, sel!("subviews"), ());
+        let count: usize = send(subviews, sel!("count"), ());
+        let class = class!("NSVisualEffectView").0;
+        (0..count).map(|i| send::<_, Id>(subviews, sel!("objectAtIndex:"), (i,))).find(|&v| send::<_, bool>(v, sel!("isKindOfClass:"), (class,))).unwrap_or(NIL)
     }
 }
 

@@ -18,9 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::rc::Rc;
 
 /// Allowance when comparing widths, so a box sized to a measured width never wraps its text.
-const EPS: f32 = 0.01;
+pub(super) const EPS: f32 = 0.01;
 /// CoreText marks glyphs it removed (e.g. inside ligatures) with this id.
-const DELETED_GLYPH: u16 = 0xffff;
+pub(super) const DELETED_GLYPH: u16 = 0xffff;
 /// Text at least this long with more than one paragraph is shaped a paragraph at a time, and
 /// `text` caches the paragraphs, so an edit reshapes only the one it changed: CoreText shapes a
 /// whole string when it makes its typesetter, in time proportional to its length.
@@ -811,12 +811,12 @@ impl Scratch {
     }
 }
 
-fn is_break(c: char) -> bool {
+pub(super) fn is_break(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
 /// Whether the first strong letter of `para` is from a right-to-left script.
-fn is_rtl(para: &str) -> bool {
+pub(super) fn is_rtl(para: &str) -> bool {
     para.chars().find(|c| c.is_alphabetic()).is_some_and(|c| {
         matches!(c as u32, 0x0590..=0x08ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff | 0x10800..=0x10fff | 0x1e800..=0x1efff)
     })
@@ -2532,7 +2532,7 @@ fn system_line(text: &str, size: f32) -> Size {
     Size { w: content_width(Some(&line)), h: ascent as f32 + descent as f32 + leading as f32 }
 }
 
-fn content_width(ct: Option<&CtLine>) -> f32 {
+pub(super) fn content_width(ct: Option<&CtLine>) -> f32 {
     ct.map_or(0.0, |l| (l.bounds().width - l.trailing_whitespace()).max(0.0) as f32)
 }
 
@@ -2545,7 +2545,7 @@ fn line_height(height: f32, size: u32, p: &LayoutParams) -> f32 {
     px.max(1.0) / p.scale
 }
 
-fn ceil_px(v: f32, scale: f32) -> f32 {
+pub(super) fn ceil_px(v: f32, scale: f32) -> f32 {
     (v * scale - 1e-3).ceil().max(0.0) / scale
 }
 
@@ -3154,7 +3154,7 @@ impl Words<'_> {
     }
 }
 
-fn flush(align: TextAlign, rtl: bool) -> f64 {
+pub(super) fn flush(align: TextAlign, rtl: bool) -> f64 {
     match (align, rtl) {
         (TextAlign::Start, false) | (TextAlign::End, true) => 0.0,
         (TextAlign::Center, _) => 0.5,

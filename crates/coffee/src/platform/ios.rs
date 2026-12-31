@@ -1815,6 +1815,9 @@ impl PlatformWindow {
     /// app's name, so this does nothing.
     pub fn set_title(&self, _title: &str) {}
 
+    /// Changing a window's material while it is open does nothing on iOS.
+    pub fn set_vibrancy(&mut self, _material: Option<i32>) -> bool { false }
+
     /// Whether it and `other` are in one tab group: iOS has no window tabs.
     pub fn in_tab_group_with(&self, _other: &PlatformWindow) -> bool {
         false

@@ -789,7 +789,14 @@ pub(crate) struct WindowState {
 #[cfg(not(target_arch = "wasm32"))]
 impl WindowState {
     fn use_tiles(&self) -> bool {
-        cfg!(target_os = "macos") && !platform::headless() && self.native.is_empty()
+        #[cfg(target_os = "macos")]
+        {
+            !platform::headless() && self.native.is_empty() && !self.platform.is_transparent()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
 
     #[cold]
@@ -1450,6 +1457,22 @@ impl Cx {
             w.platform.set_title(title);
             title.clone_into(&mut w.title);
         }
+    }
+
+    /// Changes the material window `id` shows through, or makes it opaque again with `None`. A window opened `.transparent()` or `.borderless()`, or hosting a `.below()` view, stays see-through and only hides the material.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_vibrancy(&mut self, id: WindowId, material: Option<Material>) {
+        let index = id.0 as usize;
+        let Some(w) = self.windows.get_mut(index) else { return };
+        if !w.platform.set_vibrancy(material.map(|m| m as i32)) {
+            return;
+        }
+        w.drawn_at = None;
+        #[cfg(target_os = "macos")]
+        let layer = w.platform.layer;
+        #[cfg(target_os = "macos")]
+        self.gpu.get_mut().drop_window(layer);
+        self.request_repaint(index);
     }
 }
 
@@ -3041,7 +3064,7 @@ impl Cx {
         if !self.windows[window].input.drag_over.is_empty() {
             self.request_frame(window);
         }
-        if self.windows[window].spins != [false; 2] {
+        if self.windows[window].spins != [false; 2] && !crate::task::is_driven() {
             self.request_frame(window);
         }
         self.arm_breath(window);
@@ -4248,6 +4271,12 @@ pub(crate) fn measure_leaf(
     match n.kind(tree) {
         node::Kind::Text(s) => {
             let size = crate::text::measure_node(n.text_memo(tree), tree.str(s), st, Some(max_w), scale);
+            if crate::style::lengths_round() { Size { w: size.w.ceil(), h: size.h } } else { size }
+        }
+        node::Kind::Rich(i) => {
+            let r = tree.rich[i as usize];
+            let spans = &tree.spans[r.first as usize..(r.first + r.len) as usize];
+            let size = crate::text::measure_rich(tree.str(r.text), spans, st, Some(max_w), scale);
             if crate::style::lengths_round() { Size { w: size.w.ceil(), h: size.h } } else { size }
         }
         node::Kind::Input { value, placeholder, multiline: false, .. } => {

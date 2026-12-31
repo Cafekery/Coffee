@@ -95,13 +95,17 @@ impl Mirror {
         }
         let (text, value) = match d.kind(tree) {
             Kind::Text(s) => (tree.str(s), Some(s)),
+            Kind::Rich(i) => {
+                let t = tree.rich[i as usize].text;
+                (tree.str(t), Some(t))
+            }
             Kind::Input {
                 placeholder, value, ..
             } => (tree.str(placeholder), Some(value)),
             _ => ("", None),
         };
         if let Some(i) = here.label_for
-            && matches!(d.kind(tree), Kind::Text(_))
+            && matches!(d.kind(tree), Kind::Text(_) | Kind::Rich(_))
             && !text.is_empty()
         {
             let label = &mut self.next[i].label;
@@ -116,6 +120,7 @@ impl Mirror {
         let role = match d.kind(tree) {
             _ if role != Role::Auto => role,
             Kind::Input { .. } => Role::TextField,
+            Kind::Rich(_) => Role::StaticText,
             _ if pressable => Role::Button,
             _ if here.control && !named => return false,
             Kind::Text(_) => Role::StaticText,

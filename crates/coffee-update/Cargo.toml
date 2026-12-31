@@ -12,7 +12,7 @@ name = "coffee_update"
 test = false
 
 [dependencies]
-coffee = { package = "instant-coffee", version = "0.1.2", path = "../coffee" }
+coffee = { package = "instant-coffee", version = "0.1.3", path = "../coffee" }
 
 [package.metadata.docs.rs]
 default-target = "aarch64-apple-darwin"

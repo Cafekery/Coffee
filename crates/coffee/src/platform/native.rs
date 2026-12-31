@@ -1708,12 +1708,30 @@ fn below_view(below: &mut Option<Strong>, metal: Id) -> Id {
         .id()
 }
 
+/// Whether a `.below()` view is hosted under `metal`, so its window has to stay see-through.
+pub(crate) fn hosts_below(metal: Id) -> bool {
+    // SAFETY: `superview`, `subviews`, `count`, `objectAtIndex:` and `isKindOfClass:` on live views, on the main thread.
+    unsafe {
+        let parent: Id = send(metal, sel!("superview"), ());
+        if parent == NIL {
+            return false;
+        }
+        let subviews: Id = send(parent, sel!("subviews"), ());
+        let count: usize = send(subviews, sel!("count"), ());
+        let class = below_class().0;
+        (0..count).any(|i| {
+            let v: Id = send(subviews, sel!("objectAtIndex:"), (i,));
+            send::<_, bool>(v, sel!("isKindOfClass:"), (class,))
+        })
+    }
+}
+
 /// Puts the Metal view inside a plain content view, for something to go under it, as a vibrancy
 /// window has from the start. Returns the new content view.
 ///
 /// # Safety
 /// `window` is the live window of `metal`, on the main thread.
-unsafe fn wrap_content(window: Id, metal: Id) -> Id {
+pub(crate) unsafe fn wrap_content(window: Id, metal: Id) -> Id {
     // SAFETY: as the function says.
     unsafe {
         let first: Id = send(window, sel!("firstResponder"), ());

@@ -3,6 +3,8 @@
 //! atlas space: only painting a visible layout calls `run`.
 
 use crate::geom::{Point, Rect, Size};
+use crate::node::SpanStyle;
+use crate::rich::{RichGlyph, RichLayout, Run};
 use crate::style::{Font, Style, TextAlign};
 use crate::sys::web;
 use std::cell::{Cell, RefCell};
@@ -23,6 +25,7 @@ thread_local! {
     static QUARTERS: Cell<bool> = const { Cell::new(false) };
     static FULL_LINES: Cell<bool> = const { Cell::new(false) };
     static WAITING: Cell<bool> = const { Cell::new(false) };
+    static RICH: RefCell<RichCache> = RefCell::default();
 }
 
 #[derive(Default)]
@@ -949,6 +952,475 @@ pub(crate) fn invalidate() {
     crate::layout::measures_changed();
 }
 
+/// A resolved span's style for layout and the metrics its font gives.
+#[derive(Clone, Copy)]
+struct RichSpan {
+    style: Style,
+    ascent: f32,
+    descent: f32,
+    lead: f32,
+}
+
+struct RichEntryW {
+    text: Box<str>,
+    node: Style,
+    ends: Vec<u32>,
+    styles: Vec<Style>,
+    limit: f32,
+    scale: f32,
+    layout: Rc<RichLayout>,
+    used: u64,
+    measured: u64,
+}
+
+#[derive(Default)]
+struct RichCache {
+    entries: HashMap<u64, RichEntryW>,
+}
+
+fn rich_mix(h: u64, v: u64) -> u64 {
+    fmix((h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95))
+}
+
+fn rich_hash(text: &str, node: &Style, spans: &[SpanStyle], infos: &[RichSpan], limit: f32, scale: f32) -> u64 {
+    let mut h = fx_hash(text.as_bytes(), 0x9e37_79b9_7f4a_7c15);
+    h = rich_mix(h, (node.font.0 as u64) << 32 | node.font_size.to_bits() as u64);
+    h = rich_mix(h, (node.weight.to_bits() as u64) << 32 | node.tracking.to_bits() as u64);
+    h = rich_mix(h, (node.italic as u64) << 32 | (node.lines as u64) << 8 | node.text_align as u64);
+    h = rich_mix(h, node.line_height.to_bits() as u64);
+    h = rich_mix(h, limit.to_bits() as u64);
+    h = rich_mix(h, scale.to_bits() as u64);
+    for (sp, info) in spans.iter().zip(infos) {
+        h = rich_mix(h, sp.end as u64);
+        let st = &info.style;
+        h = rich_mix(h, (st.font.0 as u64) << 32 | st.font_size.to_bits() as u64);
+        h = rich_mix(h, (st.weight.to_bits() as u64) << 32 | st.tracking.to_bits() as u64);
+        h = rich_mix(h, st.italic as u64);
+    }
+    h
+}
+
+fn node_key_style(s: &Style) -> Style {
+    Style {
+        font: s.font,
+        font_size: finite(s.font_size, 13.0).max(0.01),
+        weight: finite(s.weight, 400.0),
+        italic: s.italic,
+        tracking: finite(s.tracking, 0.0),
+        line_height: finite(s.line_height, 0.0).max(0.0),
+        lines: s.lines,
+        text_align: s.text_align,
+        ..Style::default()
+    }
+}
+
+fn span_key_style(node: &Style, sp: &SpanStyle) -> Style {
+    let mut s = Style {
+        font: node.font,
+        font_size: node.font_size,
+        weight: node.weight,
+        italic: node.italic,
+        tracking: node.tracking,
+        ..Style::default()
+    };
+    if let Some(f) = sp.font {
+        s.font = f;
+    }
+    if let Some(v) = sp.size {
+        s.font_size = finite(v, 13.0).max(0.01);
+    }
+    if let Some(w) = sp.weight {
+        s.weight = finite(w, 400.0);
+    }
+    if sp.italic {
+        s.italic = true;
+    }
+    s
+}
+
+fn metrics_of(style: &Style, scale: f32) -> (f32, f32, f32, f32) {
+    cached("", style, None, scale, |m, _| {
+        let lead = (m.height - m.ascent - m.descent).max(0.0);
+        (m.ascent, m.descent, lead, m.size)
+    })
+}
+
+fn span_width(text: &str, style: &Style, scale: f32) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    cached("", style, None, scale, |m, _| m.width(text))
+}
+
+fn gap(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
+}
+
+fn trim_end_gap(text: &str, start: usize, end: usize) -> usize {
+    start + text[start..end].trim_end_matches(gap).len()
+}
+
+/// Width of `text[start..end]` across span pieces.
+fn range_width(text: &str, spans: &[SpanStyle], infos: &[RichSpan], scale: f32, start: usize, end: usize) -> f32 {
+    if end <= start {
+        return 0.0;
+    }
+    let mut total = 0.0;
+    let mut prev = 0usize;
+    for (k, sp) in spans.iter().enumerate() {
+        let se = sp.end as usize;
+        let lo = prev.max(start);
+        let hi = se.min(end);
+        if hi > lo {
+            total += span_width(&text[lo..hi], &infos[k].style, scale);
+        }
+        prev = se;
+        if prev >= end {
+            break;
+        }
+    }
+    total
+}
+
+/// Longest grapheme prefix of `text[start..end]` whose width, plus `extra`, fits `limit`.
+fn fitting_in(text: &str, spans: &[SpanStyle], infos: &[RichSpan], scale: f32, start: usize, end: usize, limit: f32, extra: f32) -> usize {
+    if end <= start {
+        return start;
+    }
+    let mut bounds = vec![0usize];
+    let slice = &text[start..end];
+    let mut at = 0usize;
+    while at < slice.len() {
+        let next = next_grapheme(slice, at);
+        if next <= at {
+            break;
+        }
+        at = next;
+        bounds.push(at);
+    }
+    let fits = |k: usize| -> bool {
+        if !limit.is_finite() {
+            return true;
+        }
+        let w = range_width(text, spans, infos, scale, start, start + bounds[k]) + extra;
+        w <= limit + EPS
+    };
+    let mut lo = 0usize;
+    let mut hi = bounds.len();
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    start + bounds[lo]
+}
+
+struct WLine {
+    start: usize,
+    end: usize,
+    width: f32,
+    rtl: bool,
+    para_end: usize,
+    /// Truncated shown text: `(prefix_end, ellipsis)`; `None` shows `start..end` trimmed.
+    truncated: Option<(usize, bool)>,
+}
+
+/// Lays out a rich paragraph on the browser: wrap at word boundaries across span pieces, then
+/// shape each line's pieces through the normal cached single-style layout.
+pub(crate) fn rich_layout(text: &str, spans: &[SpanStyle], style: &Style, max_width: Option<f32>, scale: f32) -> Rc<RichLayout> {
+    let limit = max_width.filter(|v| v.is_finite()).map_or(f32::INFINITY, |v| v.max(0.0));
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let node = node_key_style(style);
+    let infos: Vec<RichSpan> = spans
+        .iter()
+        .map(|sp| {
+            let st = span_key_style(&node, sp);
+            let (ascent, descent, lead, _) = metrics_of(&st, scale);
+            RichSpan { style: st, ascent, descent, lead }
+        })
+        .collect();
+    let (frame, generation, measuring) = CACHE.with_borrow(|c| (c.frame, c.generation, c.measuring));
+    let h = rich_hash(text, &node, spans, &infos, limit, scale);
+    let key_match = |e: &RichEntryW| {
+        e.limit == limit
+            && e.scale == scale
+            && e.node == node
+            && e.text.as_ref() == text
+            && e.ends.len() == spans.len()
+            && e.ends.iter().zip(spans).all(|(a, sp)| *a == sp.end)
+            && e.styles.len() == infos.len()
+            && e.styles.iter().zip(&infos).all(|(a, b)| *a == b.style)
+    };
+    let hit = RICH.with_borrow_mut(|rc| {
+        if rc.entries.get(&h).is_some_and(key_match) {
+            let e = rc.entries.get_mut(&h).expect("just checked");
+            e.used = frame;
+            if measuring {
+                e.measured = generation;
+            }
+            Some(e.layout.clone())
+        } else {
+            rc.entries.remove(&h);
+            None
+        }
+    });
+    if let Some(layout) = hit {
+        return layout;
+    }
+    let layout = Rc::new(build_rich_layout(text, spans, &node, &infos, limit, scale));
+    RICH.with_borrow_mut(|rc| {
+        rc.entries.insert(h, RichEntryW {
+            text: text.into(),
+            node,
+            ends: spans.iter().map(|sp| sp.end).collect(),
+            styles: infos.iter().map(|i| i.style).collect(),
+            limit,
+            scale,
+            layout: layout.clone(),
+            used: frame,
+            measured: if measuring { generation } else { 0 },
+        });
+    });
+    layout
+}
+
+fn build_rich_layout(text: &str, spans: &[SpanStyle], node: &Style, infos: &[RichSpan], limit: f32, scale: f32) -> RichLayout {
+    let s = dpr(scale);
+    let (node_asc, node_desc, node_lead, node_size) = metrics_of(node, scale);
+    let mut lines: Vec<WLine> = Vec::new();
+    let mut start = 0usize;
+    loop {
+        let end = text[start..].find(hard_break).map_or(text.len(), |i| start + i);
+        let rtl = is_rtl(&text[start..end]);
+        let para_start = start;
+        let para_end = end;
+        let mut words: Vec<(usize, usize)> = Vec::new();
+        let mut i = para_start;
+        while i < para_end {
+            let mut j = i;
+            while j < para_end {
+                let c = text[j..].chars().next().expect("char in range");
+                j += c.len_utf8();
+                if gap(c) {
+                    while j < para_end {
+                        let c2 = text[j..].chars().next().expect("char in range");
+                        if gap(c2) {
+                            j += c2.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    break;
+                }
+                if c == '-' {
+                    break;
+                }
+            }
+            words.push((i, j));
+            i = j;
+        }
+        if words.is_empty() {
+            lines.push(WLine { start: para_start, end: para_start, width: 0.0, rtl, para_end, truncated: None });
+        } else {
+            let mut wi = 0usize;
+            let mut line_start = para_start;
+            let mut line_end = para_start;
+            let mut line_w = 0.0f32;
+            while wi < words.len() {
+                let (ws, we) = words[wi];
+                let shown_end = trim_end_gap(text, ws, we);
+                let w = range_width(text, spans, infos, scale, ws, shown_end);
+                if line_end > line_start && line_w + w > limit + EPS {
+                    let trimmed = trim_end_gap(text, line_start, line_end);
+                    let lw = range_width(text, spans, infos, scale, line_start, trimmed);
+                    lines.push(WLine { start: line_start, end: line_end, width: lw, rtl, para_end, truncated: None });
+                    line_start = ws;
+                    line_end = ws;
+                }
+                if w > limit + EPS && line_end == line_start {
+                    let fit = fitting_in(text, spans, infos, scale, ws, we, limit, 0.0);
+                    let min_one = (ws + next_grapheme(&text[ws..we], 0)).min(we);
+                    let take = fit.max(min_one).min(we);
+                    let trimmed = trim_end_gap(text, ws, take);
+                    let lw = range_width(text, spans, infos, scale, ws, trimmed);
+                    lines.push(WLine { start: ws, end: take, width: lw, rtl, para_end, truncated: None });
+                    if take == we {
+                        wi += 1;
+                    } else {
+                        words[wi] = (take, we);
+                    }
+                    line_start = take;
+                    line_end = take;
+                    line_w = 0.0;
+                    continue;
+                }
+                line_end = we;
+                let trimmed = trim_end_gap(text, line_start, line_end);
+                line_w = range_width(text, spans, infos, scale, line_start, trimmed);
+                wi += 1;
+            }
+            if line_end > line_start || lines.is_empty() {
+                let trimmed = trim_end_gap(text, line_start, line_end);
+                let lw = range_width(text, spans, infos, scale, line_start, trimmed);
+                lines.push(WLine { start: line_start, end: line_end, width: lw, rtl, para_end, truncated: None });
+            }
+        }
+        if end == text.len() {
+            break;
+        }
+        start = if text[end..].starts_with("\r\n") { end + 2 } else { text.ceil_char_boundary(end + 1) };
+    }
+    if lines.is_empty() {
+        lines.push(WLine { start: 0, end: 0, width: 0.0, rtl: false, para_end: 0, truncated: None });
+    }
+    if node.lines > 0 && lines.len() > node.lines as usize {
+        let k = node.lines as usize - 1;
+        let (ls, pe, rtl) = (lines[k].start, lines[k].para_end, lines[k].rtl);
+        let ell_w = span_width("\u{2026}", node, scale);
+        let rest = &text[ls..pe];
+        let content_end = ls + rest.trim_end_matches(gap).len();
+        let fits_ell = !limit.is_finite() || ell_w <= limit + EPS;
+        let prefix_end = if fits_ell {
+            fitting_in(text, spans, infos, scale, ls, content_end, limit, ell_w)
+        } else {
+            ls
+        };
+        let (width, truncated) = if fits_ell {
+            let pw = range_width(text, spans, infos, scale, ls, prefix_end);
+            (pw + ell_w, Some((prefix_end, true)))
+        } else {
+            (0.0, Some((ls, false)))
+        };
+        lines.truncate(k);
+        lines.push(WLine { start: ls, end: content_end, width, rtl, para_end: pe, truncated });
+    }
+
+    let mut heights = Vec::with_capacity(lines.len());
+    let mut baselines = Vec::with_capacity(lines.len());
+    let mut top = 0.0f32;
+    let mut widest = 0.0f32;
+    let line_h = node.line_height;
+    for l in &lines {
+        widest = widest.max(l.width);
+        let (asc, desc, lead) = if l.width <= 0.0 && l.truncated.is_some_and(|(_, e)| !e) {
+            (node_asc, node_desc, node_lead)
+        } else {
+            let (mut a, mut d, mut ld) = (0.0f32, 0.0f32, 0.0f32);
+            let mut any = false;
+            let (sh_start, sh_end, ell) = match l.truncated {
+                Some((pe, e)) => (l.start, pe, e),
+                None => (l.start, trim_end_gap(text, l.start, l.end), false),
+            };
+            let mut prev = 0usize;
+            for (k, sp) in spans.iter().enumerate() {
+                let se = sp.end as usize;
+                if se.min(sh_end) > prev.max(sh_start) {
+                    let info = infos[k];
+                    a = a.max(info.ascent);
+                    d = d.max(info.descent);
+                    ld = ld.max(info.lead);
+                    any = true;
+                }
+                prev = se;
+            }
+            if ell {
+                a = a.max(node_asc);
+                d = d.max(node_desc);
+                ld = ld.max(node_lead);
+                any = true;
+            }
+            if any { (a, d, ld) } else { (node_asc, node_desc, node_lead) }
+        };
+        let (h, baseline) = if line_h > 0.0 {
+            let h = ((line_h * node_size * s).round()).max(1.0) / s;
+            let baseline = top + (h - (node_asc + node_desc)) / 2.0 + node_asc;
+            (h, baseline)
+        } else {
+            let h = ((asc + desc + lead) * s).ceil().max(1.0) / s;
+            let baseline = top + (h - (asc + desc)) / 2.0 + asc;
+            (h, baseline)
+        };
+        heights.push(h);
+        baselines.push(baseline);
+        top += h;
+    }
+    let size = Size { w: (widest * s - 1e-3).ceil().max(0.0) / s, h: top };
+    let box_w = if limit.is_finite() { limit } else { widest };
+
+    let mut out = RichLayout { size, runs: Vec::new(), glyphs: Vec::new(), leases: Vec::new() };
+    for (li, l) in lines.iter().enumerate() {
+        let baseline = baselines[li];
+        let flush = match (node.text_align, l.rtl) {
+            (TextAlign::Start, false) | (TextAlign::End, true) => 0.0,
+            (TextAlign::Center, _) => 0.5,
+            _ => 1.0,
+        };
+        let line_x = flush * (box_w - l.width);
+        let (sh_start, sh_end, ell) = match l.truncated {
+            Some((pe, e)) => (l.start, pe, e),
+            None => (l.start, trim_end_gap(text, l.start, l.end), false),
+        };
+        let mut pen = 0.0f32;
+        let mut last_span = spans.partition_point(|sp| sp.end as usize <= l.start).min(spans.len().saturating_sub(1));
+        let mut prev = 0usize;
+        for (k, sp) in spans.iter().enumerate() {
+            let se = sp.end as usize;
+            let lo = prev.max(sh_start);
+            let hi = se.min(sh_end);
+            if hi > lo {
+                last_span = k;
+                let piece = &text[lo..hi];
+                let laid = layout(piece, &infos[k].style, None, scale);
+                let g0 = out.glyphs.len() as u32;
+                for g in &laid.glyphs {
+                    out.glyphs.push(RichGlyph { font: g.font, glyph: g.glyph, x: line_x + pen + g.x, y: baseline });
+                }
+                let ink_end = trim_end_gap(text, lo, hi);
+                let ink_w = range_width(text, spans, infos, scale, lo, ink_end);
+                let info = infos[k];
+                out.runs.push(Run {
+                    span: k as u32,
+                    glyphs: g0..out.glyphs.len() as u32,
+                    rect: Rect::new(line_x + pen, baseline - info.ascent, ink_w, info.ascent + info.descent),
+                    baseline,
+                    line: li as u32,
+                });
+                pen += range_width(text, spans, infos, scale, lo, hi);
+                out.leases.push(laid);
+            }
+            prev = se;
+            if prev >= sh_end {
+                break;
+            }
+        }
+        if ell {
+            let laid = layout("\u{2026}", node, None, scale);
+            let g0 = out.glyphs.len() as u32;
+            for g in &laid.glyphs {
+                out.glyphs.push(RichGlyph { font: g.font, glyph: g.glyph, x: line_x + pen + g.x, y: baseline });
+            }
+            let ell_w = span_width("\u{2026}", node, scale);
+            out.runs.push(Run {
+                span: last_span as u32,
+                glyphs: g0..out.glyphs.len() as u32,
+                rect: Rect::new(line_x + pen, baseline - node_asc, ell_w, node_asc + node_desc),
+                baseline,
+                line: li as u32,
+            });
+            out.leases.push(laid);
+        }
+    }
+    out
+}
+
+/// `measure_rich` for a rich paragraph: its layout's size.
+pub(crate) fn measure_rich(text: &str, spans: &[SpanStyle], style: &Style, max_width: Option<f32>, scale: f32) -> Size {
+    rich_layout(text, spans, style, max_width, scale).size
+}
+
 /// Called after `present`. Retain two frames under pressure and periodically age out idle
 /// layouts even below budget. A run shared by other layouts stays live until its last lease.
 pub(crate) fn end_frame() {
@@ -991,6 +1463,13 @@ pub(crate) fn end_frame() {
             !face.layouts.is_empty()
                 || !face.metrics.runs.is_empty()
                 || frame - face.metrics.frame < ttl
+        });
+        let generation = cache.generation;
+        RICH.with_borrow_mut(|rc| {
+            let rich_ttl = if rc.entries.len() > 64 { 2 } else { 16 };
+            rc.entries.retain(|_, e| {
+                (e.measured != 0 && e.measured == generation) || frame - e.used < rich_ttl
+            });
         });
     });
 }

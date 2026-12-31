@@ -857,7 +857,7 @@ fn snapshot(cx: &mut Cx, w: usize) -> Kept {
         .enumerate()
         .map(|(i, n)| {
             let (key, style, draws) = match cx.painted_data(w, n) {
-                Some((t, d, kind)) => (d.extra(t).key, &d.style, matches!(kind, Kind::Text(_) | Kind::Image(_) | Kind::Input { .. } | Kind::Canvas(_) | Kind::Native(_))),
+                Some((t, d, kind)) => (d.extra(t).key, &d.style, matches!(kind, Kind::Text(_) | Kind::Rich(_) | Kind::Image(_) | Kind::Input { .. } | Kind::Canvas(_) | Kind::Native(_))),
                 None => (0, &Style::DEFAULT, false),
             };
             let view_slot = painted.painted_tree(n.tree()).0.view();
@@ -1330,7 +1330,11 @@ pub(crate) fn probe(cx: &mut Cx, window: usize, args: &[&str]) -> String {
                 let n = st.input.nodes.node_at(i);
                 let (style, text) = match cx.painted_data(window, &n) {
                     Some((t, d, kind)) => {
-                        let text = if let crate::node::Kind::Text(s) = kind { Some(crate::inspect::encode_text(t.str(s))) } else { None };
+                        let text = match kind {
+                            crate::node::Kind::Text(s) => Some(crate::inspect::encode_text(t.str(s))),
+                            crate::node::Kind::Rich(i) => Some(crate::inspect::encode_text(t.str(t.rich[i as usize].text))),
+                            _ => None,
+                        };
                         (&d.style, text)
                     }
                     None => (&Style::DEFAULT, None),

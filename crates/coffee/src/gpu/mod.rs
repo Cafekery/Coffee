@@ -1356,7 +1356,7 @@ impl Gpu {
     ) -> bool {
         self.finish_resize();
         let host = Layer::retain(layer);
-        if !use_tiles || metal::SATURATING_ALPHA.load(Ordering::Relaxed) || host.pixel_format() != metal::BGRA8_UNORM {
+        if !use_tiles || !opaque || metal::SATURATING_ALPHA.load(Ordering::Relaxed) || host.pixel_format() != metal::BGRA8_UNORM {
             self.drop_window(layer);
             return self.draw(layer, surface, scene, scale, in_transaction, rasterize);
         }

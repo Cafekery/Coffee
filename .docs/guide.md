@@ -181,9 +181,10 @@ a fresh tree every render.
 |---|---|---|
 | box | `row()` `col()` `stack()` `spacer()` `button(node)` | layout and backgrounds |
 | text | `text(value)` | any `impl Display` |
+| rich text | `rich([span("a"), span("b").bold()])` | one paragraph in several styles; `span(..)` sets colour, size, font, weight, background, underline, strike or cursor, and `e.span` says which piece was clicked |
 | image | `image(path_or_bytes)` `symbol("folder")` | pictures, PDFs and SF Symbols |
 | input | `input(&value)` `editor(&value)` | one line or many lines of editable text |
-| list | `list(n).item_height(h).item(..)` `masonry(n).column_width(w).item_aspect(..).item(..)` | big collections; only visible items are built |
+| list | `list(n).item_height(h).item(..)` or `list(n).item_heights(\|this: &V, i\| h_i).item(..)` `masonry(n).column_width(w).item_aspect(..).item(..)` | big collections; only visible items are built |
 | view | `view(&entity)` | another view |
 | canvas | `canvas(\|c: &mut Canvas, bounds: Rect\| ..)` | you paint |
 | native | `native::switch(on)` `native::slider(v, 0.0..=1.0)` `native::popup(&["A", "B"], 0)` and [more](reference.md#nodes) | system controls, on macOS and iOS |
@@ -329,7 +330,8 @@ impl Doc {
 ## Rules that keep apps fast and correct
 
 1. **Big collections go in `list` or `masonry`.** They only build the visible items.
-   Never put thousands of nodes in a `col().scroll_y()`.
+   Rows that differ in height use `.item_heights(..)`. Never put thousands of nodes in a
+   `col().scroll_y()`.
 2. **Key every input, list, scroll container, and animated node.** Coffee warns when
    you forget, but only when it renders.
 3. **Item builders take `&V`, not `&mut V`.** `.item(|this: &MyApp, i| ..)` builds a

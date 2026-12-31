@@ -43,6 +43,8 @@ pub(super) struct Pack {
     serial: u32,
     count: u32,
     aspect: u32,
+    /// `ratios` holds heights in points (a list's `item_heights`), not width / height.
+    fixed: bool,
     packed: bool,
     width: f32,
     column_width: f32,
@@ -81,7 +83,11 @@ impl Pack {
     const BLOCK: usize = 32;
 
     fn repack(&mut self, width: f32, column_width: f32, gap: [f32; 2]) {
-        let g = Grid::new(width, column_width, gap[0]);
+        let g = if self.fixed {
+            Grid { cols: 1, col_w: width, gap: gap[0] }
+        } else {
+            Grid::new(width, column_width, gap[0])
+        };
         let cols = g.cols as usize;
         let n = self.ratios.len();
         self.sorted = gap[1] >= 0.0 && gap[1].is_finite();
@@ -102,16 +108,23 @@ impl Pack {
         let ends = &mut self.ends[base..base + blocks];
         let mut small = [0.0; 16];
         self.checkpoint_cols.clear();
+        let mut exact = 0.0f64;
         let col_h = if compact {
             small[cols..].fill(f32::INFINITY);
             reserve(&mut self.checkpoint_cols, blocks * cols);
             for (rs, end) in self.ratios.chunks(CHECKPOINT_ITEMS).zip(ends) {
-                if cols == 1 {
-                    self.checkpoint_cols.push(small[0]);
+                if self.fixed {
+                    self.checkpoint_cols.push(exact as f32);
+                    *end = scan_block::<true>(rs, g.col_w, gap[1], cols, &mut small, &mut exact, |_, _, _, _| false).unwrap();
                 } else {
-                    self.checkpoint_cols.extend_from_slice(&small[..cols]);
+                    if cols == 1 {
+                        self.checkpoint_cols.push(small[0]);
+                    } else {
+                        self.checkpoint_cols.extend_from_slice(&small[..cols]);
+                    }
+                    let mut unused = 0.0;
+                    *end = scan_block::<false>(rs, g.col_w, gap[1], cols, &mut small, &mut unused, |_, _, _, _| false).unwrap();
                 }
-                *end = scan_block(rs, g.col_w, gap[1], cols, &mut small, |_, _, _, _| false).unwrap();
             }
             &mut small[..cols]
         } else {
@@ -123,10 +136,20 @@ impl Pack {
                 &mut self.col_h[..]
             };
             let tiles = Tiles { top: &mut self.top, height: &mut self.height, col: &mut self.col, ends };
-            tiles.place(&self.ratios, g.col_w, gap[1], col_h);
+            if self.fixed {
+                tiles.place::<true>(&self.ratios, g.col_w, gap[1], col_h);
+            } else {
+                tiles.place::<false>(&self.ratios, g.col_w, gap[1], col_h);
+            }
             col_h
         };
-        self.total = if n == 0 { 0.0 } else { col_h.iter().fold(0.0f32, |a, &b| a.max(b)) - gap[1] };
+        self.total = if n == 0 {
+            0.0
+        } else if self.fixed && compact {
+            (exact - gap[1] as f64) as f32
+        } else {
+            col_h.iter().fold(0.0f32, |a, &b| a.max(b)) - gap[1]
+        };
         for i in (1..base).rev() {
             self.ends[i] = self.ends[2 * i].max(self.ends[2 * i + 1]);
         }
@@ -171,7 +194,14 @@ impl Pack {
         }
         let first = block * CHECKPOINT_ITEMS;
         let rs = &self.ratios[first..self.ratios.len().min(first + CHECKPOINT_ITEMS)];
-        scan_block(rs, self.grid.col_w, self.gap[1], cols, &mut col_h, visit).is_none()
+        let mut exact = start[0] as f64;
+        let out = if self.fixed {
+            scan_block::<true>(rs, self.grid.col_w, self.gap[1], cols, &mut col_h, &mut exact, visit)
+        } else {
+            let mut unused = 0.0;
+            scan_block::<false>(rs, self.grid.col_w, self.gap[1], cols, &mut col_h, &mut unused, visit)
+        };
+        out.is_none()
     }
 
     /// Items intersecting `view`, in index order. Before the viewport, only the last tile
@@ -381,26 +411,36 @@ impl LayoutEngine {
             return;
         }
         match layout {
-            Collection::List { item_height } => {
+            Collection::List { heights, .. } if tree.has_aspect(heights) => {
+                let id = pack_id(n.extra(tree).key, idx);
+                self.show_packed(owner, id, count, content, view, out, "a list with item heights");
+            }
+            Collection::List { item_height, .. } => {
                 rows(out, count, Grid { cols: 1, col_w: content.w, gap: s.gap_x }, item_height, s.gap_y, content, view)
             }
             Collection::Masonry { aspect, .. } if tree.has_aspect(aspect) => {
                 let id = pack_id(n.extra(tree).key, idx);
-                match self.packs.iter().find(|p| p.owner == owner && p.id == id && p.packed) {
-                    Some(p) => {
-                        debug_assert!(
-                            p.count == count && p.width == content.w,
-                            "visible_items called with a masonry laid out at a different count or width; \
-                             lay the window out first"
-                        );
-                        p.visible(content, view, out);
-                    }
-                    None => debug_assert!(false, "visible_items called on a masonry that hasn't been laid out"),
-                }
+                self.show_packed(owner, id, count, content, view, out, "a masonry");
             }
             Collection::Masonry { column_width, item_height, .. } => {
                 rows(out, count, Grid::new(content.w, column_width, s.gap_x), item_height, s.gap_y, content, view)
             }
+        }
+    }
+
+    /// The visible items of a packed collection (a masonry with aspects or a list with heights).
+    #[allow(clippy::too_many_arguments)]
+    fn show_packed(&self, owner: u32, id: u64, count: u32, content: Rect, view: Rect, out: &mut Vec<(u32, Rect)>, what: &str) {
+        match self.packs.iter().find(|p| p.owner == owner && p.id == id && p.packed) {
+            Some(p) => {
+                debug_assert!(
+                    p.count == count && p.width == content.w,
+                    "visible_items called with {what} laid out at a different count or width; \
+                     lay the window out first"
+                );
+                p.visible(content, view, out);
+            }
+            None => debug_assert!(false, "visible_items called on {what} that hasn't been laid out"),
         }
     }
 }
@@ -412,7 +452,8 @@ impl Pass<'_> {
         let Kind::Items { count, layout, .. } = n.kind(c.tree) else { return Sized::default() };
         let (gx, gy) = (n.style.gap_x, n.style.gap_y);
         let h = match layout {
-            Collection::List { item_height } => stacked(count, item_height, gy),
+            Collection::List { heights, .. } if c.tree.has_aspect(heights) => self.pack(c, idx, inner_w.unwrap_or(0.0)),
+            Collection::List { item_height, .. } => stacked(count, item_height, gy),
             Collection::Masonry { .. } if inner_w.is_none() => 0.0,
             Collection::Masonry { aspect, .. } if c.tree.has_aspect(aspect) => self.pack(c, idx, inner_w.unwrap_or(0.0)),
             Collection::Masonry { column_width, item_height, .. } => {
@@ -423,32 +464,47 @@ impl Pass<'_> {
         Sized { size: [0.0, h], slack: [0.0, h] }
     }
 
-    /// Brings masonry `idx`'s packing up to date for `width` and returns its height.
+    /// Brings masonry or list-with-heights `idx`'s packing up to date for `width` and returns its height.
     fn pack(&mut self, c: Ctx, idx: u32, width: f32) -> f32 {
         let n = &c.tree.nodes[idx as usize];
-        let Kind::Items { count, layout: Collection::Masonry { column_width, aspect, .. }, .. } = n.kind(c.tree) else {
-            return 0.0;
+        let (count, column_width, aspect, fixed) = match n.kind(c.tree) {
+            Kind::Items { count, layout: Collection::Masonry { column_width, aspect, .. }, .. } => (count, column_width, aspect, false),
+            Kind::Items { count, layout: Collection::List { heights, .. }, .. } if c.tree.has_aspect(heights) => (count, 0.0, heights, true),
+            _ => return 0.0,
         };
         let gap = [n.style.gap_x, n.style.gap_y];
         let i = self.eng.pack_index(c.owner, pack_id(n.extra(c.tree).key, idx));
         let pass = self.eng.pass;
         let p = &mut self.eng.packs[i];
         p.used = pass;
-        if !p.read || p.serial != c.tree.serial || p.count != count || p.aspect != aspect {
+        if !p.read || p.serial != c.tree.serial || p.count != count || p.aspect != aspect || p.fixed != fixed {
             let value = self.slots.get(c.owner as usize).and_then(|s| s.value.as_deref());
+            let default = if fixed { 0.0 } else { 1.0 };
             reserve(&mut p.ratios, count as usize);
             let same = match value {
                 Some(v) => c.tree.read_aspects(aspect, v, &mut p.ratios, count as usize),
                 None if p.ratios.len() != count as usize => {
                     p.ratios.clear();
-                    p.ratios.resize(count as usize, 1.0);
+                    p.ratios.resize(count as usize, default);
                     false
                 }
-                None => p.ratios.iter_mut().fold(true, |same, r| same & (std::mem::replace(r, 1.0).to_bits() == 1f32.to_bits())),
+                None => p.ratios.iter_mut().fold(true, |same, r| same & (std::mem::replace(r, default).to_bits() == default.to_bits())),
             };
-            (p.read, p.serial, p.count, p.aspect, p.packed) = (true, c.tree.serial, count, aspect, p.packed && same);
+            let same = same && p.fixed == fixed;
+            (p.read, p.serial, p.count, p.aspect, p.fixed, p.packed) = (true, c.tree.serial, count, aspect, fixed, p.packed && same);
         }
-        if !p.packed || p.width != width || p.column_width != column_width || p.gap != gap {
+        if !p.packed {
+            p.repack(width, column_width, gap);
+        } else if p.fixed {
+            if p.gap[1] != gap[1] {
+                p.repack(width, column_width, gap);
+            } else {
+                p.width = width;
+                p.column_width = column_width;
+                p.gap = gap;
+                p.grid = Grid { cols: 1, col_w: width, gap: gap[0] };
+            }
+        } else if p.width != width || p.column_width != column_width || p.gap != gap {
             p.repack(width, column_width, gap);
         }
         p.total
@@ -456,27 +512,39 @@ impl Pass<'_> {
 }
 
 /// An item's height in a column `col_w` wide: by its aspect ratio, or square without one.
-fn item_h(r: f32, col_w: f32) -> f32 {
-    if r > 0.0 && r.is_finite() { col_w / r } else { col_w }
+/// With `FIXED`, the value is a height in points, or zero when it isn't finite and positive.
+#[inline]
+fn item_h<const FIXED: bool>(r: f32, col_w: f32) -> f32 {
+    if FIXED {
+        if r > 0.0 && r.is_finite() { r } else { 0.0 }
+    } else if r > 0.0 && r.is_finite() {
+        col_w / r
+    } else {
+        col_w
+    }
 }
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline]
-fn height_vector(r: &[f32; 4], col_w: f32) -> core::arch::aarch64::float32x4_t {
+fn height_vector<const FIXED: bool>(r: &[f32; 4], col_w: f32) -> core::arch::aarch64::float32x4_t {
     use core::arch::aarch64::*;
     // SAFETY: NEON is enabled and r covers four f32s.
     unsafe {
         let values = vld1q_f32(r.as_ptr());
         let bits = vsubq_u32(vreinterpretq_u32_f32(values), vdupq_n_u32(1));
         let valid = vcltq_u32(bits, vdupq_n_u32(f32::MAX.to_bits()));
-        let ratio = vbslq_f32(valid, values, vdupq_n_f32(1.0));
-        vdivq_f32(vdupq_n_f32(col_w), ratio)
+        if FIXED {
+            vbslq_f32(valid, values, vdupq_n_f32(0.0))
+        } else {
+            let ratio = vbslq_f32(valid, values, vdupq_n_f32(1.0));
+            vdivq_f32(vdupq_n_f32(col_w), ratio)
+        }
     }
 }
 
 /// Divide independent groups of four before the serial shortest-column scan.
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-fn item_heights<'a>(ratios: &[f32], col_w: f32, height: &'a mut [MaybeUninit<f32>]) -> &'a [f32] {
+fn item_heights<'a, const FIXED: bool>(ratios: &[f32], col_w: f32, height: &'a mut [MaybeUninit<f32>]) -> &'a [f32] {
     use core::arch::aarch64::*;
 
     let height = &mut height[..ratios.len()];
@@ -484,20 +552,20 @@ fn item_heights<'a>(ratios: &[f32], col_w: f32, height: &'a mut [MaybeUninit<f32
     let (out, rest) = height.as_chunks_mut::<4>();
     for (r, h) in groups.iter().zip(out) {
         // SAFETY: NEON is enabled and h has space for four f32s.
-        unsafe { vst1q_f32(h.as_mut_ptr().cast(), height_vector(r, col_w)) };
+        unsafe { vst1q_f32(h.as_mut_ptr().cast(), height_vector::<FIXED>(r, col_w)) };
     }
     for (&r, h) in tail.iter().zip(rest) {
-        h.write(item_h(r, col_w));
+        h.write(item_h::<FIXED>(r, col_w));
     }
     // SAFETY: the vector loop and scalar tail initialized exactly ratios.len() heights.
     unsafe { height.assume_init_ref() }
 }
 
 #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-fn item_heights<'a>(ratios: &[f32], col_w: f32, height: &'a mut [MaybeUninit<f32>]) -> &'a [f32] {
+fn item_heights<'a, const FIXED: bool>(ratios: &[f32], col_w: f32, height: &'a mut [MaybeUninit<f32>]) -> &'a [f32] {
     let height = &mut height[..ratios.len()];
     for (h, &r) in height.iter_mut().zip(ratios) {
-        h.write(item_h(r, col_w));
+        h.write(item_h::<FIXED>(r, col_w));
     }
     // SAFETY: every entry of the subslice was initialized above.
     unsafe { height.assume_init_ref() }
@@ -505,14 +573,53 @@ fn item_heights<'a>(ratios: &[f32], col_w: f32, height: &'a mut [MaybeUninit<f32
 
 /// A single column needs no shortest-column search or block of temporary heights.
 /// Divide four at a time, but round each addition in item order just like `scan_block`.
+/// With `FIXED`, heights are points and the running top is kept in f64, rounded per row.
 #[inline]
-fn scan_column<const GAPPED: bool>(
+fn scan_column<const GAPPED: bool, const FIXED: bool>(
     ratios: &[f32],
     col_w: f32,
     gap: f32,
     next: &mut f32,
+    exact: &mut f64,
     mut visit: impl FnMut(usize, f32, f32, u16) -> bool,
 ) -> Option<f32> {
+    if FIXED {
+        let mut y = *exact;
+        let mut bottom = y as f32;
+        let mut step = |i, h: f32| {
+            if visit(i, y as f32, h, 0) {
+                return true;
+            }
+            let b = y + h as f64;
+            bottom = b as f32;
+            y = if GAPPED { b + gap as f64 } else { b };
+            false
+        };
+        let (groups, tail) = ratios.as_chunks::<4>();
+        for (i, r) in groups.iter().enumerate() {
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            let [a, b, c, d] = {
+                use core::arch::aarch64::vgetq_lane_f32;
+                let h = height_vector::<true>(r, col_w);
+                // SAFETY: NEON is enabled and h has four lanes.
+                unsafe { [vgetq_lane_f32::<0>(h), vgetq_lane_f32::<1>(h), vgetq_lane_f32::<2>(h), vgetq_lane_f32::<3>(h)] }
+            };
+            #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+            let [a, b, c, d] = r.map(|v| item_h::<true>(v, col_w));
+            let i = 4 * i;
+            if step(i, a) || step(i + 1, b) || step(i + 2, c) || step(i + 3, d) {
+                return None;
+            }
+        }
+        for (i, &r) in tail.iter().enumerate() {
+            if step(4 * groups.len() + i, item_h::<true>(r, col_w)) {
+                return None;
+            }
+        }
+        *exact = y;
+        *next = y as f32;
+        return Some(bottom);
+    }
     let mut y = *next;
     let mut bottom = y;
     let mut step = |i, h| {
@@ -528,19 +635,19 @@ fn scan_column<const GAPPED: bool>(
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         let [a, b, c, d] = {
             use core::arch::aarch64::vgetq_lane_f32;
-            let h = height_vector(r, col_w);
+            let h = height_vector::<false>(r, col_w);
             // SAFETY: NEON is enabled and h has four lanes.
             unsafe { [vgetq_lane_f32::<0>(h), vgetq_lane_f32::<1>(h), vgetq_lane_f32::<2>(h), vgetq_lane_f32::<3>(h)] }
         };
         #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-        let [a, b, c, d] = r.map(|v| item_h(v, col_w));
+        let [a, b, c, d] = r.map(|v| item_h::<false>(v, col_w));
         let i = 4 * i;
         if step(i, a) || step(i + 1, b) || step(i + 2, c) || step(i + 3, d) {
             return None;
         }
     }
     for (i, &r) in tail.iter().enumerate() {
-        if step(4 * groups.len() + i, item_h(r, col_w)) {
+        if step(4 * groups.len() + i, item_h::<false>(r, col_w)) {
             return None;
         }
     }
@@ -552,23 +659,25 @@ fn scan_column<const GAPPED: bool>(
 /// when building the index it compiles away, including extraction of the winning lane.
 /// Returns the maximum bottom before adding the gap, or None if interrupted.
 #[inline]
-fn scan_block(
+fn scan_block<const FIXED: bool>(
     ratios: &[f32],
     col_w: f32,
     gap: f32,
     cols: usize,
     col_h: &mut [f32; 16],
+    exact: &mut f64,
     visit: impl FnMut(usize, f32, f32, u16) -> bool,
 ) -> Option<f32> {
     if cols == 1 {
         return if gap == 0.0 {
-            scan_column::<false>(ratios, col_w, gap, &mut col_h[0], visit)
+            scan_column::<false, FIXED>(ratios, col_w, gap, &mut col_h[0], exact, visit)
         } else {
-            scan_column::<true>(ratios, col_w, gap, &mut col_h[0], visit)
+            scan_column::<true, FIXED>(ratios, col_w, gap, &mut col_h[0], exact, visit)
         };
     }
+    debug_assert!(!FIXED, "a fixed-height collection is one column");
     let mut buf = [MaybeUninit::uninit(); CHECKPOINT_ITEMS];
-    let hs = item_heights(ratios, col_w, &mut buf);
+    let hs = item_heights::<FIXED>(ratios, col_w, &mut buf);
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         let (groups, _) = col_h.as_chunks_mut::<4>();
@@ -610,7 +719,7 @@ struct Tiles<'a> {
 }
 
 impl Tiles<'_> {
-    fn place(self, ratios: &[f32], col_w: f32, gap: f32, col_h: &mut [f32]) {
+    fn place<const FIXED: bool>(self, ratios: &[f32], col_w: f32, gap: f32, col_h: &mut [f32]) {
         let n = ratios.len();
         self.top.clear();
         self.height.clear();
@@ -619,7 +728,7 @@ impl Tiles<'_> {
         reserve(self.height, n);
         reserve(self.col, n);
         for &r in ratios {
-            let h = item_h(r, col_w);
+            let h = item_h::<FIXED>(r, col_w);
             let (mut k, mut best) = (0, col_h[0]);
             for (j, &v) in col_h.iter().enumerate().skip(1) {
                 if v < best {

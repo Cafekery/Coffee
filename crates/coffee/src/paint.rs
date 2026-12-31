@@ -849,15 +849,23 @@ impl ItemTape {
     }
 
     /// Match layout's two insets and Grid::new (including its one-column
-    /// fallback). The forward merge needs contiguous indices, not a fixed
-    /// stride in points.
+    /// fallback). A list with heights is one column of variable-height rows,
+    /// like a one-column masonry with aspects. The forward merge needs
+    /// contiguous indices, not a fixed stride in points.
     fn single_column(t: &Tree, idx: u32) -> bool {
         let n = &t.nodes[idx as usize];
-        let Kind::Items { layout: crate::node::Collection::Masonry { column_width, .. }, .. } = n.kind(t) else { return false };
         let s = &n.style;
-        let width = [s.border, s.pad].into_iter().fold(t.rects[idx as usize].w, |w, e| (w - e[1] - e[3]).max(0.0));
-        let fit = (width + s.gap_x) / (column_width + s.gap_x);
-        s.gap_y >= 0.0 && (!fit.is_finite() || fit < 2.0)
+        match n.kind(t) {
+            Kind::Items { layout: crate::node::Collection::List { heights, .. }, .. } if t.has_aspect(heights) => {
+                s.gap_y >= 0.0 && s.gap_y.is_finite()
+            }
+            Kind::Items { layout: crate::node::Collection::Masonry { column_width, .. }, .. } => {
+                let width = [s.border, s.pad].into_iter().fold(t.rects[idx as usize].w, |w, e| (w - e[1] - e[3]).max(0.0));
+                let fit = (width + s.gap_x) / (column_width + s.gap_x);
+                s.gap_y >= 0.0 && (!fit.is_finite() || fit < 2.0)
+            }
+            _ => false,
+        }
     }
 
     /// Record even the cut ends of a one-column masonry. Keep the optional
@@ -3199,9 +3207,10 @@ impl Cx {
             visible = !rect.intersect(&ctx.clip.rect).is_empty();
             out.inside.push(Inside { node: me, lens: ctx.lens - 1, rect, clip: ctx.clip.rect });
         }
-        let interactive = extra.first_handler != NONE || extra.hover != NONE || extra.active != NONE || n.titlebar_drag() || style.cursor != crate::style::Cursor::Arrow;
+        let span_cursor = matches!(kind, Kind::Rich(i) if crate::rich::has_cursor(tree, i));
+        let interactive = extra.first_handler != NONE || extra.hover != NONE || extra.active != NONE || n.titlebar_drag() || style.cursor != crate::style::Cursor::Arrow || span_cursor;
         let hit = node_hit(n.hit(), matches!(kind, Kind::View { .. }), interactive, ctx.passthrough);
-        out.passive &= extra.first_handler == NONE && extra.hover == NONE && base.style.cursor == crate::style::Cursor::Arrow;
+        out.passive &= extra.first_handler == NONE && extra.hover == NONE && base.style.cursor == crate::style::Cursor::Arrow && !span_cursor;
         out.push_node(ctx, r, hit, idx, id, shown);
 
         let opacity = if effect.is_some() { 1.0 } else { ctx.opacity * style.opacity };
@@ -3259,6 +3268,7 @@ impl Cx {
                         rec.fields.push((id, model.version()));
                     }
                 }
+                Kind::Rich(i) => crate::rich::paint(tree, i, style, content_box(rect, style), opacity, scale, ctx.clip_id, out.scene(ctx.upper)),
                 Kind::Canvas(i) => self.run_canvas(tree, i, ctx.clip.within(rect, radii, style.curve), opacity, scale, content_box(rect, style), out.scene(ctx.upper)),
                 _ => {}
             }
@@ -4370,7 +4380,7 @@ impl Cx {
             rec.valid = rec.valid && !set.tapes.is_empty() && set.serial == tree.serial && !set.may_embed
                 && rec.prefix.copy_prefix(out.nodes, rec.start.nodes);
             if rec.valid && set.items.first().is_some_and(|(_, t)| (2..=256).contains(&t.nodes.len()))
-                && (cards || matches!(tree.nodes[idx as usize].kind(tree), Kind::Items { layout: crate::node::Collection::List { .. }, .. }))
+                && (cards || matches!(tree.nodes[idx as usize].kind(tree), Kind::Items { layout: crate::node::Collection::List { heights, .. }, .. } if heights == crate::node::NONE))
             {
                 rec.rows = true;
                 rec.cards = cards;
