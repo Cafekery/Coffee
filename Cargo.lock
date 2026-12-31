@@ -4,53 +4,53 @@ version = 4
 
 [[package]]
 name = "drawing"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "instant-coffee",
 ]
 
 [[package]]
 name = "hello"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "instant-coffee",
 ]
 
 [[package]]
 name = "instant-coffee"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "instant-coffee-preheat",
 ]
 
 [[package]]
 name = "instant-coffee-preheat"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "instant-coffee-settings"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "instant-coffee",
 ]
 
 [[package]]
 name = "instant-coffee-update"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "instant-coffee",
 ]
 
 [[package]]
 name = "mobile"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "instant-coffee",
 ]
 
 [[package]]
 name = "settings"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "instant-coffee",
  "instant-coffee-settings",
@@ -58,14 +58,14 @@ dependencies = [
 
 [[package]]
 name = "showcase"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "instant-coffee",
 ]
 
 [[package]]
 name = "statusitem"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "instant-coffee",
 ]

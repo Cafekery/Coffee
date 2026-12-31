@@ -168,7 +168,8 @@ impl Framework {
             run(tc.rustc_with(FRAMEWORK_FLAGS).args(["--edition", "2024", "--crate-name", "preheat", "--crate-type", "rlib", "--cap-lints", "allow"])
                 .arg(dir.join("src/lib.rs"))
                 .args(["-C", "metadata=coffee-dev", "-C", "debug-assertions=on"])
-                .arg(format!("--emit=metadata={},link={}", p("libpreheat.rmeta"), p("libpreheat.rlib"))))?;
+                .arg(format!("--emit=metadata={},link={}", p("libpreheat.rmeta"), p("libpreheat.rlib")))
+                .arg("--out-dir").arg(d))?;
             Some(format!("--extern=preheat={}", p("libpreheat.rlib")))
         } else {
             None
@@ -179,7 +180,8 @@ impl Framework {
             .args(preheat)
             .args(self.features.iter().flat_map(|f| ["--cfg".to_string(), format!("feature=\"{f}\"")]))
             .args(["--cfg", "coffee_dev", "-C", "metadata=coffee-dev", "-C", "debug-assertions=on"])
-            .arg(format!("--emit=metadata={},link={}", p("libcoffee.rmeta"), p("libcoffee.rlib"))))?;
+            .arg(format!("--emit=metadata={},link={}", p("libcoffee.rmeta"), p("libcoffee.rlib")))
+            .arg("--out-dir").arg(d))?;
         std::fs::write(d.join("dylib.rs"), "pub use coffee::*;\n").map_err(|e| e.to_string())?;
         run(tc.rustc_with(FRAMEWORK_FLAGS).args(["--edition", "2024", "--crate-name", "coffee_dylib", "--crate-type", "dylib", "-C", "prefer-dynamic"])
             .arg(d.join("dylib.rs"))
@@ -188,7 +190,8 @@ impl Framework {
             .arg(format!("--extern=coffee={}", p("libcoffee.rlib")))
             .arg(format!("--emit=metadata={},link={}", p("libcoffee_dylib.rmeta"), p("libcoffee_dylib.dylib")))
             .arg(format!("-Clink-arg=-Wl,-install_name,{}", p("libcoffee_dylib.dylib")))
-            .args(dev_frameworks(coffee).iter().flat_map(|f| ["-Clink-arg=-framework".to_string(), format!("-Clink-arg={f}")])))?;
+            .args(dev_frameworks(coffee).iter().flat_map(|f| ["-Clink-arg=-framework".to_string(), format!("-Clink-arg={f}")]))
+            .arg("--out-dir").arg(d))?;
         let std = tc.libstd()?;
         std::fs::copy(&std, d.join(std.file_name().unwrap_or_default())).map_err(|e| format!("copy {}: {e}", std.display()))?;
         std::fs::write(d.join("host.rs"), "fn main() {\n    coffee::dev::host_main()\n}\n").map_err(|e| e.to_string())?;
