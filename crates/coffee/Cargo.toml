@@ -25,7 +25,7 @@ private-symbols = []
 preheat = ["dep:preheat"]
 
 [dependencies]
-preheat = { package = "instant-coffee-preheat", version = "0.1.0", path = "../preheat", optional = true }
+preheat = { package = "instant-coffee-preheat", version = "0.1.1", path = "../preheat", optional = true }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coffee_dev)"] }
